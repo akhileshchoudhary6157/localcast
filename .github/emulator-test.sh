@@ -7,6 +7,7 @@ adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell pm grant com.akhilesh.localcast android.permission.POST_NOTIFICATIONS
 # The emulator's own apps are slow to start and would cover ours with "not responding" boxes.
 adb shell settings put global hide_error_dialogs 1
+adb shell settings put secure immersive_mode_confirmations confirmed
 sleep 20
 adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null
 adb logcat -c

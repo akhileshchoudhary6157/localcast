@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Rect
 import android.net.Uri
+import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
 import android.util.Log
@@ -41,6 +42,7 @@ class CastTest {
             found += node
             for (i in 0 until node.childCount) visit(node.getChild(i))
         }
+        if (Build.VERSION.SDK_INT >= 34) device.clearCache()
         visit(device.rootInActiveWindow)
         return found
     }
@@ -49,7 +51,7 @@ class CastTest {
 
     /** Also writes the layout to the log, so a build can be checked without opening the pictures. */
     private fun screenshot(name: String) {
-        Thread.sleep(1200)
+        Thread.sleep(2000)
         Log.i("LCUI", "--- $name")
         for (node in nodes()) {
             val text = label(node) ?: continue
@@ -124,7 +126,6 @@ class CastTest {
         onMain { Sender.send(context, Command.Pause) }
         waitFor("pause") { Receiver.playback.state == PlayState.PAUSED }
 
-        shell("input tap 500 500")
         tap("Save to this device")
         waitFor("save") { SaveService.state.value is SaveState.Saved || SaveService.state.value is SaveState.Failed }
         assertTrue("${SaveService.state.value}", SaveService.state.value is SaveState.Saved)
