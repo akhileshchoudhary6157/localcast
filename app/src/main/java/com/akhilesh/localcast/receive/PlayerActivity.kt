@@ -1,6 +1,7 @@
 package com.akhilesh.localcast.receive
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -176,6 +177,7 @@ class PlayerActivity : ComponentActivity() {
         SaveService.save(this, cast.url, cast.title, cast.mime)
     }
 
+    @SuppressLint("RestrictedApi") // Lint mistakes this ordinary Activity method for a library one.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         // The remote's play/pause keys work even when a button has focus.
         if (event.keyCode in MEDIA_KEYS && playerView.dispatchMediaKeyEvent(event)) return true

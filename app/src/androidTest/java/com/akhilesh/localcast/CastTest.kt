@@ -2,9 +2,12 @@ package com.akhilesh.localcast
 
 import android.content.ContentValues
 import android.content.Intent
+import android.graphics.Rect
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.MediaStore
+import android.util.Log
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.akhilesh.localcast.core.Command
@@ -30,8 +33,29 @@ class CastTest {
     private fun shell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(device.executeShellCommand(command)).use { String(it.readBytes()) }
 
+    /** Compose screens don't answer Android's own search by text, so walk everything on screen. */
+    private fun nodes(): List<AccessibilityNodeInfo> {
+        val found = mutableListOf<AccessibilityNodeInfo>()
+        fun visit(node: AccessibilityNodeInfo?) {
+            if (node == null) return
+            found += node
+            for (i in 0 until node.childCount) visit(node.getChild(i))
+        }
+        visit(device.rootInActiveWindow)
+        return found
+    }
+
+    private fun label(node: AccessibilityNodeInfo) = (node.text ?: node.contentDescription)?.toString()
+
+    /** Also writes the layout to the log, so a build can be checked without opening the pictures. */
     private fun screenshot(name: String) {
         Thread.sleep(1200)
+        Log.i("LCUI", "--- $name")
+        for (node in nodes()) {
+            val text = label(node) ?: continue
+            val box = Rect().also(node::getBoundsInScreen)
+            Log.i("LCUI", "${box.toShortString()} ${if (node.isClickable) "button " else ""}$text")
+        }
         shell("screencap -p /sdcard/Download/lc_$name.png")
     }
 
@@ -47,10 +71,9 @@ class CastTest {
 
     private fun tap(text: String) {
         waitFor("button '$text'") {
-            val node = device.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull { it.text?.toString() == text }
-            var target = node
+            var target = nodes().firstOrNull { label(it) == text }
             while (target != null && !target.isClickable) target = target.parent
-            target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+            target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
         }
     }
 
@@ -75,7 +98,7 @@ class CastTest {
     fun castControlAndSave() {
         val (video, size) = addTestVideo()
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        waitFor("home") { device.rootInActiveWindow?.findAccessibilityNodeInfosByText("Receive")?.isNotEmpty() == true }
+        waitFor("home") { nodes().any { label(it) == "Receive" } }
         screenshot("1_home")
         tap("Send")
         screenshot("2_send")
@@ -116,11 +139,12 @@ class CastTest {
         // The sender's controls, seen on their own screen while the cast is on.
         context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         waitFor("status") { Sender.state.value.casting }
+        screenshot("7_back_in_app")
 
         onMain { Sender.send(context, Command.Stop) }
         waitFor("everything stopped") { !Sender.state.value.casting && Receiver.cast.value == null }
         Thread.sleep(1500)
         assertTrue("service gone", !shell("dumpsys activity services com.akhilesh.localcast").contains("CastService"))
-        screenshot("7_after_stop")
+        screenshot("8_after_stop")
     }
 }
