@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,10 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -59,6 +62,7 @@ import com.akhilesh.localcast.send.ScanActivity
 import com.akhilesh.localcast.send.SendState
 import com.akhilesh.localcast.send.SentFile
 import com.akhilesh.localcast.send.Sender
+import com.akhilesh.localcast.send.Target
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 
@@ -124,6 +128,10 @@ private fun ReceiverPanel(state: SendState) {
         return
     }
     val context = LocalContext.current
+    if (state.browserCode != null) {
+        BrowserCode(state.browserCode)
+        return
+    }
     val hasCamera = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) }
     var typing by rememberSaveable { mutableStateOf(!hasCamera) }
     var unreadable by remember { mutableStateOf<String?>(null) }
@@ -159,7 +167,29 @@ private fun ReceiverPanel(state: SendState) {
         unreadable?.let { Text(it, color = Alert, fontSize = 16.sp, lineHeight = 22.sp) }
         if (typing) TypedCode(state.busy == null) { Sender.pair(context, it) }
         else ActionButton("Type the code instead", { typing = true }, Modifier.fillMaxWidth())
+        ActionButton(
+            "iPhone or computer", { Sender.waitForBrowser(context) },
+            Modifier.fillMaxWidth(), enabled = state.busy == null,
+        )
         ChromecastList(state.busy == null)
+    }
+}
+
+@Composable
+private fun BrowserCode(code: PairInfo) {
+    val view = LocalView.current
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+    PanelBox {
+        PanelTitle("Scan with the iPhone's camera")
+        PanelText("Open the link that appears. The video or files will show up on that page. Both devices need the same Wi-Fi.")
+        QrCode(code, Modifier.size(280.dp).align(Alignment.CenterHorizontally))
+        PanelText("On a computer, type this into a web browser:")
+        Text(code.webAddress, color = Ink, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+        Text("Code ${code.code.chunked(4).joinToString("-")}", color = Ink, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+        ActionButton("Cancel", { Sender.stopWaitingForBrowser() }, Modifier.fillMaxWidth())
     }
 }
 
@@ -190,7 +220,7 @@ private fun FilesPanel(state: SendState) {
         PanelTitle("Send files")
         if (state.files.isEmpty()) PanelText("Photos, documents, music, anything. The other device keeps a copy.")
         else if (state.receiver == null && state.sendingFiles) PanelText("Ready. They will be sent as soon as you connect.")
-        state.files.takeLast(30).forEach { FileRow(it, state.receiver != null) }
+        state.files.takeLast(30).forEach { FileRow(it, state.receiver) }
         if (state.files.size > 30) PanelText("and ${state.files.size - 30} more")
         ActionButton(
             if (state.files.isEmpty()) "Choose files" else "Choose more files", { choose.launch(arrayOf("*/*")) },
@@ -205,7 +235,7 @@ private fun FilesPanel(state: SendState) {
 }
 
 @Composable
-private fun FileRow(sent: SentFile, connected: Boolean) {
+private fun FileRow(sent: SentFile, receiver: Target?) {
     val context = LocalContext.current
     val transfer = sent.transfer
     Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
@@ -213,13 +243,13 @@ private fun FileRow(sent: SentFile, connected: Boolean) {
             Text(sent.file.title, color = Ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             when (transfer?.state) {
                 null -> Text(size(sent.file.size), color = Muted, fontSize = 15.sp)
-                TransferState.WAITING -> Text("Waiting", color = Muted, fontSize = 15.sp)
+                TransferState.WAITING -> Text(if (receiver?.needsTap == true) "Tap Download on the ${receiver.name}" else "Waiting", color = Muted, fontSize = 15.sp)
                 TransferState.SAVING -> LinearProgressIndicator({ transfer.percent / 100f }, Modifier.fillMaxWidth())
                 TransferState.SAVED -> Text("Sent", color = Lamp, fontSize = 15.sp)
                 TransferState.FAILED -> Text(transfer.note, color = Alert, fontSize = 15.sp)
             }
         }
-        if (transfer?.state == TransferState.FAILED && connected) {
+        if (transfer?.state == TransferState.FAILED && receiver != null) {
             ActionButton("Send again", { Sender.sendAgain(context, sent.id) })
         }
     }

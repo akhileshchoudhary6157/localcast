@@ -113,6 +113,7 @@ private class ChromecastTarget(
     override val name: String,
 ) : Target {
     override val takesFiles get() = false
+    override val reconnectHint get() = "Choose it again to reconnect."
 
     private val player: RemoteMediaClient
         get() = session.takeIf { it.isConnected }?.remoteMediaClient ?: throw IOException("Disconnected")

@@ -21,9 +21,12 @@ class HttpRequest(
     val path: String,
     /** Header names are lower case. */
     val headers: Map<String, String>,
-    val form: Map<String, String>,
+    val body: ByteArray,
     val remoteHost: String,
-)
+    val query: String = "",
+) {
+    val form: Map<String, String> by lazy { Form.decode(String(body)) }
+}
 
 class HttpResponse(
     val status: Int,
@@ -42,12 +45,23 @@ class HttpResponse(
             ) { it.write(bytes) }
         }
 
+        fun text(text: String): HttpResponse {
+            val bytes = text.toByteArray()
+            return HttpResponse(
+                200, mapOf("Content-Type" to "text/plain; charset=utf-8", "Cache-Control" to "no-store"), bytes.size.toLong(),
+            ) { it.write(bytes) }
+        }
+
         fun error(status: Int, message: String) = form(mapOf("error" to message), status)
     }
 }
 
 /** Minimal HTTP/1.1 server for the local network. One request per connection. */
-class HttpServer(private val handler: (HttpRequest) -> HttpResponse) {
+class HttpServer(
+    /** How many bytes a request may carry, decided from its path and headers before any are read. */
+    private val maxBody: (path: String, headers: Map<String, String>) -> Int = { _, _ -> SMALL_BODY },
+    private val handler: (HttpRequest) -> HttpResponse,
+) {
     private var serverSocket: ServerSocket? = null
     private var workers: ExecutorService? = null
     private val open = Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
@@ -126,6 +140,8 @@ class HttpServer(private val handler: (HttpRequest) -> HttpResponse) {
             } ?: return
             val response = try {
                 handler(request)
+            } catch (e: IllegalArgumentException) {
+                HttpResponse.error(400, "Bad request")
             } catch (e: Exception) {
                 HttpResponse.error(500, e.message ?: "Something went wrong")
             }
@@ -151,7 +167,8 @@ class HttpServer(private val handler: (HttpRequest) -> HttpResponse) {
             headers[line.substring(0, i).trim().lowercase()] = line.substring(i + 1).trim()
         }
         val length = headers["content-length"]?.let { requireNotNull(it.toIntOrNull()) } ?: 0
-        require(length in 0..MAX_BODY)
+        val path = parts[1].substringBefore('?')
+        require(length in 0..maxBody(path, headers))
         val body = ByteArray(length)
         var read = 0
         while (read < length) {
@@ -161,9 +178,10 @@ class HttpServer(private val handler: (HttpRequest) -> HttpResponse) {
         }
         return HttpRequest(
             method = parts[0],
-            path = parts[1].substringBefore('?'),
+            path = path,
             headers = headers,
-            form = Form.decode(String(body)),
+            body = body,
+            query = parts[1].substringAfter('?', ""),
             remoteHost = socket.inetAddress.hostAddress.orEmpty().substringBefore('%'),
         )
     }
@@ -208,11 +226,11 @@ class HttpServer(private val handler: (HttpRequest) -> HttpResponse) {
         }
     }
 
-    private companion object {
-        const val MAX_CONNECTIONS = 32
-        const val MAX_BODY = 16 * 1024
-        const val MAX_LINE = 8 * 1024
-        val REASONS = mapOf(
+    companion object {
+        const val SMALL_BODY = 16 * 1024
+        private const val MAX_CONNECTIONS = 32
+        private const val MAX_LINE = 8 * 1024
+        private val REASONS = mapOf(
             200 to "OK", 206 to "Partial Content", 400 to "Bad Request", 403 to "Forbidden",
             404 to "Not Found", 405 to "Method Not Allowed", 409 to "Conflict",
             416 to "Range Not Satisfiable", 500 to "Internal Server Error",

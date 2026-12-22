@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<title>LocalCast</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1>LocalCast</h1>
+  <p id="message" class="alert" role="status" hidden></p>
+
+  <form id="join" hidden>
+    <section>
+      <h2>Enter the code</h2>
+      <p class="muted">It's shown under the QR code on the other phone.</p>
+      <input id="code" type="text" aria-label="Code" placeholder="ABCD-2345" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
+      <button id="connect" class="main">Connect</button>
+    </section>
+  </form>
+
+  <div id="connected" style="display:grid;gap:16px" hidden>
+    <p class="lamp">Connected to <span id="device"></span></p>
+
+    <section id="empty">
+      <h2>Ready</h2>
+      <p class="muted">Choose a video or files on the other phone. They'll appear here.</p>
+    </section>
+
+    <section id="now" hidden>
+      <h2 id="title"></h2>
+      <video id="player" class="show" controls playsinline preload="metadata"></video>
+      <p id="hint" class="muted" hidden></p>
+      <a id="saveVideo" class="button">Save to this device</a>
+      <button id="close">Close video</button>
+    </section>
+
+    <section id="received" hidden>
+      <h2>Files for you</h2>
+      <ul id="files"></ul>
+      <p class="muted">On an iPhone, downloads go to the Files app. To move a photo or video to Photos, open it there, tap Share, then Save.</p>
+    </section>
+
+    <p class="muted">Keep this page open. If you close it, the connection ends.</p>
+  </div>
+</main>
+<script src="/common.js"></script>
+<script>
+'use strict';
+const player = $('player'), rows = new Map();
+let showing = '', closed = '', failed = false;
+
+async function resume() { return (await call('/state', {})).get('name'); }
+
+/** "port/path" from the phone, as a full address. */
+const address = place => `http://${location.hostname}:${place}`;
+const pathOf = place => place.slice(place.indexOf('/'));
+
+function open(place, title) {
+  showing = place; failed = false;
+  $('title').textContent = title;
+  $('saveVideo').href = address(place) + '?save';
+  show('hint', false);
+  player.src = address(place);
+  tryPlay();
+}
+
+function shut() {
+  showing = '';
+  player.pause();
+  player.removeAttribute('src');
+  player.load();
+}
+
+/** Browsers only start sound after a tap, so the first video may need one. */
+function tryPlay() {
+  player.play().then(() => show('hint', false), e => {
+    if (e.name !== 'NotAllowedError') return;
+    $('hint').textContent = 'Tap play to start.';
+    show('hint', true);
+  });
+}
+
+player.onplaying = () => show('hint', false);
+player.onerror = () => {
+  if (!showing) return;
+  failed = true;
+  $('hint').textContent = "This browser can't play this video's format. You can still save it.";
+  show('hint', true);
+};
+
+function report() {
+  // The phone needs to hear once that a video was closed here.
+  if (closed) return { showing: pathOf(closed), state: 'IDLE' };
+  if (!showing) return {};
+  const state = failed ? 'ERROR' : player.ended ? 'ENDED' : player.paused ? 'PAUSED' : player.readyState < 3 ? 'LOADING' : 'PLAYING';
+  return {
+    showing: pathOf(showing), state, position: Math.round(player.currentTime * 1000),
+    duration: Number.isFinite(player.duration) ? Math.round(player.duration * 1000) : 0,
+    error: failed ? "This browser can't play this video's format. It can still be saved there." : '',
+  };
+}
+
+function list(answer) {
+  const seen = new Set();
+  for (const [name, value] of answer) {
+    if (!name.startsWith('file:')) continue;
+    const place = name.slice(5), [done, bytes, ...title] = value.split('|');
+    seen.add(place);
+    if (!rows.has(place)) {
+      const li = make('li'), link = make('a', 'button', 'Download'), note = make('span', 'muted', size(Number(bytes)));
+      link.href = address(place) + '?save';
+      link.setAttribute('aria-label', 'Download ' + title.join('|'));
+      li.append(make('span', 'name', title.join('|')), note, link);
+      $('files').append(li);
+      rows.set(place, { li, link, note });
+    }
+    if (done === '1') { const r = rows.get(place); r.link.hidden = true; r.note.textContent = 'Downloaded'; r.note.className = 'lamp'; }
+  }
+  for (const [place, r] of rows) if (!seen.has(place)) { r.li.remove(); rows.delete(place); }
+  show('received', rows.size > 0);
+}
+
+async function follow() {
+  const mine = session;
+  let misses = 0;
+  while (session === mine) {
+    try {
+      const told = closed, answer = await call('/state', report());
+      if (misses >= 5) say('');
+      misses = 0;
+      if (told) closed = '';
+      const place = answer.get('video') || '';
+      if (place && place !== showing && place !== told && place !== closed) open(place, answer.get('title'));
+      if (!place && showing) shut();
+      show('now', !!showing);
+      list(answer);
+      show('empty', !showing && !rows.size);
+      for (const c of (answer.get('commands') || '').split(',')) {
+        if (c === 'play') tryPlay();
+        if (c === 'pause') player.pause();
+        if (c.startsWith('seek:')) player.currentTime = Number(c.slice(5)) / 1000;
+      }
+    } catch (e) {
+      if (e.status === 403) { shut(); return expired('Disconnected. Scan a new code on the other phone.'); }
+      if (++misses === 5) say("Can't reach the other phone. Keep LocalCast open on it.");
+    }
+    await new Promise(r => setTimeout(r, 700));
+  }
+}
+
+$('close').onclick = () => { closed = showing; shut(); show('now', false); };
+
+start(() => follow());
+</script>
+</body>
+</html>

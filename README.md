@@ -9,9 +9,18 @@ The same app does both jobs:
 3. Pick a video. It plays on the other device, and your phone becomes the remote.
 4. On the receiving device, tap **Save to this device** to keep a copy in `Movies/LocalCast`.
 
+## iPhone, iPad and computers
+
+These need no app, only a web browser on the same Wi-Fi.
+
+- **From an iPhone to a TV or Android device:** tap **Receive** there, then point the iPhone's Camera app at the code and open the link. Choose a video to play, or files to send.
+- **From Android to an iPhone:** tap **Send**, then **iPhone or computer**, and scan that code with the iPhone. Videos play on the page, and files can be downloaded.
+
+The page must stay open while it plays or sends. Its connection isn't encrypted, so the browser may call it "Not secure".
+
 ## Send files
 
-Connect the same way, then tap **Choose files** under **Send files**. Pick as many as you like. The other device saves them without asking, in `LocalCast` folders inside `Movies`, `Pictures`, `Music` and `Download`. Both devices need version 2.
+Connect the same way, then tap **Choose files** under **Send files**. Pick as many as you like. The other device saves them without asking, in `LocalCast` folders inside `Movies`, `Pictures`, `Music` and `Download`. Both devices need the latest version.
 
 ## Chromecast
 

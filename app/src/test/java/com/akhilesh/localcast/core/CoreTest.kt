@@ -14,6 +14,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Socket
 import java.net.URL
+import kotlin.concurrent.thread
 import kotlin.random.Random
 
 class CoreTest {
@@ -84,6 +85,8 @@ class CoreTest {
         assertEquals(info, PairInfo.fromQrText(info.toQrText()))
         assertNull(PairInfo.fromQrText("https://example.com"))
         assertNull(PairInfo.fromQrText("localcast://pair?h=evil.com&p=80&c=x"))
+        assertNull(PairInfo.fromQrText("http://evil.com:80/#c=x"))
+        assertEquals("codes from version 2", info, PairInfo.fromQrText("localcast://pair?h=192.168.1.5%2C10.0.0.2&p=8765&c=ABCD2345&n=Akhil%27s+TV+%26+more"))
         assertNull(PairInfo.fromQrText("localcast://pair?%zz"))
         assertEquals(PairInfo(listOf("192.168.1.5"), 8765, "ABCD2345"), PairInfo.fromTyped(" 192.168.1.5 ", "abcd-2345"))
         assertEquals(9000, PairInfo.fromTyped("192.168.1.5:9000", "ABCD2345")!!.port)
@@ -182,5 +185,88 @@ class CoreTest {
         assertArrayEquals(bytes, out.toByteArray())
         val broken = "http://127.0.0.1:$port${media.add(FakeFile(failOnceAt = 1_200_000, sizeKnown = false))}"
         try { Resumable.download(broken, ByteArrayOutputStream(), retryDelayMs = 1); fail() } catch (_: IOException) {}
+    }
+
+    private fun page(url: String, session: String, body: ByteArray? = null) =
+        (URL(url).openConnection() as HttpURLConnection).run {
+            setRequestProperty("X-Session", session)
+            if (body != null) {
+                requestMethod = "POST"
+                doOutput = true
+                outputStream.use { it.write(body) }
+            }
+            responseCode to (if (responseCode < 400) inputStream else errorStream).use { String(it.readBytes()) }
+        }
+
+    private fun form(vararg values: Pair<String, String>) = Form.encode(mapOf(*values)).toByteArray()
+
+    @Test fun browserSendsPiecesOnDemand() {
+        val info = pairInfo()
+        val base = "http://127.0.0.1:${info.port}"
+        assertTrue(page("$base/", "").second.contains("/web/need"))
+        assertEquals(403, page("$base/web/need", "nobody").first)
+        val session = Form.decode(page("$base/pair", "", form("code" to info.code, "name" to "iPhone")).second)["session"]!!
+        val browser = thread(isDaemon = true) {
+            runCatching {
+                while (true) {
+                    for (line in page("$base/web/need", session).second.lines().filter { it.isNotEmpty() }) {
+                        val (id, _, start, end) = line.split(',')
+                        page("$base/web/chunk/$id", session, bytes.copyOfRange(start.toInt(), end.toInt() + 1))
+                    }
+                }
+            }
+        }
+        val offer = form("key" to "f1", "title" to "IMG_1.MOV", "mime" to "video/quicktime", "size" to "${bytes.size}")
+        assertEquals(200, page("$base/web/play", session, offer).first)
+        val cast = casts.single()
+        assertEquals("iPhone", cast.from)
+        assertArrayEquals(bytes, URL(cast.url).readBytes())
+        assertArrayEquals(bytes.copyOfRange(2_900_000, 3_000_000), get(cast.url, "bytes=2900000-").inputStream.readBytes())
+
+        val path = Form.decode(page("$base/web/file", session, offer).second)["path"]!!
+        transfers = mapOf(files.single().url to Transfer(TransferState.SAVING, 7), "http://10.9.9.9:80/v/OTHER" to Transfer(TransferState.SAVED))
+        assertEquals(setOf(path), PlaybackStatus.fromForm(Form.decode(page("$base/status", session).second)).transfers.keys)
+        page("$base/cancel", session, form())
+        assertEquals(setOf(cast.url, files.single().url), cancelled.toSet())
+        assertEquals("strangers can't send big bodies", 400, runCatching { page("$base/web/chunk/X", "nobody", ByteArray(20_000)).first }.getOrDefault(400))
+        receiver.stop()
+        browser.interrupt()
+    }
+
+    @Test fun browserReceives() {
+        var joined = ""
+        val share = BrowserShare("My phone") { joined = it }
+        try {
+            val base = "http://127.0.0.1:${share.start()}"
+            val session = Form.decode(page("$base/pair", "", form("code" to share.code, "name" to "iPhone")).second)["session"]!!
+            assertEquals("iPhone", joined)
+            assertEquals(403, page("$base/pair", "", form("code" to share.code)).first)
+            fun state(vararg v: Pair<String, String>) = Form.decode(page("$base/state", session, form(*v)).second)
+
+            val port = media.start()
+            val video = media.add(FakeFile())
+            share.play(port, video, FakeFile())
+            assertEquals(PlayState.LOADING, share.status(media::saved).state)
+            assertEquals("$port$video", state()["video"])
+            state("showing" to "/v/OLD", "state" to "ENDED")
+            assertEquals(PlayState.LOADING, share.status(media::saved).state)
+            share.send(Command.Seek(9000))
+            assertEquals("seek:9000", state("showing" to video, "state" to "PLAYING", "position" to "1500")["commands"])
+            assertEquals(1500, share.status(media::saved).positionMs)
+
+            val file = media.add(FakeFile())
+            share.offer(port, file, FakeFile())
+            assertEquals(TransferState.WAITING, share.status(media::saved).transfers[file]!!.state)
+            val download = get("http://127.0.0.1:$port$file?save")
+            assertTrue(download.getHeaderField("Content-Disposition").startsWith("attachment; filename*=UTF-8''Trip%20%26%20fun"))
+            assertArrayEquals(bytes, download.inputStream.readBytes())
+            assertEquals(TransferState.SAVED, share.status(media::saved).transfers[file]!!.state)
+            assertTrue(state()["file:$port$file"]!!.startsWith("1|3000000|Trip"))
+
+            state("showing" to video, "state" to "IDLE")
+            assertNull("closed on the page", state()["video"])
+        } finally {
+            share.stop()
+        }
     }
 }

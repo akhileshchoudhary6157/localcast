@@ -152,15 +152,14 @@ private fun Details(pairing: PairInfo?, sender: String?, saves: List<SaveItem>) 
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Scan to connect", color = Ink, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
             Text(
-                "On the other phone, open LocalCast, tap Send, then Scan code. Both devices need the same Wi-Fi.",
+                "Android: open LocalCast, tap Send, then Scan code.\niPhone: point the Camera app at the code and open the link.\nBoth devices need the same Wi-Fi.",
                 color = Muted, fontSize = 17.sp, lineHeight = 24.sp,
             )
         }
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text("No camera? Type this in instead", color = Muted, fontSize = 15.sp)
-        val port = if (pairing.port == PairInfo.DEFAULT_PORT) "" else ":${pairing.port}"
-        Text("Address  ${pairing.hosts.first()}$port", color = Ink, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
+        Text("No camera? Type this into LocalCast or a web browser", color = Muted, fontSize = 15.sp)
+        Text("Address  ${pairing.hosts.first()}:${pairing.port}", color = Ink, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
         Text("Code     ${pairing.code.chunked(4).joinToString("-")}", color = Ink, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
     }
 }
@@ -212,7 +211,7 @@ private fun open(context: Context, item: SaveItem) {
 }
 
 @Composable
-private fun QrCode(pairing: PairInfo, modifier: Modifier) {
+fun QrCode(pairing: PairInfo, modifier: Modifier) {
     val image = remember(pairing) {
         // One pixel per module, enlarged without smoothing, stays sharp at any size.
         val hints = mapOf(EncodeHintType.MARGIN to 0)

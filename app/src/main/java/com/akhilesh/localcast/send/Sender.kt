@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import androidx.mediarouter.media.MediaRouter
 import com.akhilesh.localcast.LocalNetwork
+import com.akhilesh.localcast.core.BrowserShare
 import com.akhilesh.localcast.core.Command
 import com.akhilesh.localcast.core.MediaServer
 import com.akhilesh.localcast.core.PairInfo
@@ -46,6 +47,8 @@ data class SendState(
     val videoPath: String? = null,
     val status: PlaybackStatus = PlaybackStatus(),
     val files: List<SentFile> = emptyList(),
+    /** Set while a code for a web browser is on screen. */
+    val browserCode: PairInfo? = null,
     val busy: String? = null,
     val message: String? = null,
 ) {
@@ -63,12 +66,56 @@ object Sender {
     private var watcher: Job? = null
     private val offering = Mutex()
     private val nextId = AtomicLong()
+    private var waitingShare: BrowserShare? = null
+    private var addressUpdates: Job? = null
 
     fun pair(context: Context, info: PairInfo) {
         val app = context.applicationContext
         connect(app, "Couldn't reach that device. Check that both devices are on the same Wi-Fi, and that it isn't a guest network.") {
             AppTarget(withContext(Dispatchers.IO) { ReceiverClient.pair(info, LocalNetwork.deviceName(app)) })
         }
+    }
+
+    /** Shows a code that an iPhone or computer opens as a web page. */
+    fun waitForBrowser(context: Context) {
+        stopWaitingForBrowser()
+        val app = context.applicationContext
+        val name = LocalNetwork.deviceName(app)
+        lateinit var share: BrowserShare
+        share = BrowserShare(name) { browser -> scope.launch { browserJoined(app, share, browser) } }
+        waitingShare = share
+        _state.update { it.copy(message = null) }
+        addressUpdates = scope.launch {
+            val port = try {
+                withContext(Dispatchers.IO) { share.start() }
+            } catch (e: IOException) {
+                fail("Couldn't show a code. Close LocalCast and open it again.")
+                return@launch
+            }
+            while (isActive) {
+                val hosts = withContext(Dispatchers.IO) { LocalNetwork.addresses() }
+                _state.update {
+                    if (hosts.isEmpty()) it.copy(browserCode = null, message = "Connect this phone to Wi-Fi, or turn on its hotspot.")
+                    else it.copy(browserCode = PairInfo(hosts, port, share.code, name), message = null)
+                }
+                delay(2_000)
+            }
+        }
+    }
+
+    fun stopWaitingForBrowser() {
+        addressUpdates?.cancel()
+        waitingShare?.stop()
+        waitingShare = null
+        _state.update { it.copy(browserCode = null) }
+    }
+
+    private fun browserJoined(app: Context, share: BrowserShare, browser: String) {
+        if (waitingShare !== share) return
+        waitingShare = null
+        addressUpdates?.cancel()
+        _state.update { it.copy(browserCode = null) }
+        connect(app, "Couldn't connect. Show a new code and try again.") { BrowserTarget(share, browser, media::saved) }
     }
 
     fun connectChromecast(context: Context, route: MediaRouter.RouteInfo) {
@@ -277,16 +324,15 @@ object Sender {
         rest(app)
         target.close()
         _state.update { it.copy(receiver = null) }
-        fail(
-            if (target.takesFiles) "Lost the connection to ${target.name}. Open Receive on it and scan the new code."
-            else "Lost the connection to ${target.name}.",
-        )
+        fail("Lost the connection to ${target.name}. ${target.reconnectHint}")
     }
 
     /** Nothing left to share, so let the phone rest. The connection stays. */
     private fun rest(app: Context) {
         watcher?.cancel()
         watcher = null
+        // Its address is about to stop working, so take a finished video off the page.
+        (_state.value.receiver as? BrowserTarget)?.let { page -> scope.launch { runCatching { page.send(Command.Stop) } } }
         media.stop()
         CastService.stop(app)
         _state.update { it.copy(casting = false, video = null, videoPath = null, status = PlaybackStatus()) }
@@ -327,7 +373,7 @@ object Sender {
                 } catch (e: IOException) {
                     misses++
                     val quietFor = (System.nanoTime() - media.lastServedNanos) / 1_000_000_000
-                    if (misses >= 5 && quietFor > 20) {
+                    if (misses >= 5 && quietFor > target.patienceSeconds) {
                         lost(app, target)
                         return@launch
                     }

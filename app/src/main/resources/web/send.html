@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<title>LocalCast</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1>LocalCast</h1>
+  <p id="message" class="alert" role="status" hidden></p>
+
+  <form id="join" hidden>
+    <section>
+      <h2>Enter the code</h2>
+      <p class="muted">It's shown under the QR code on the other device.</p>
+      <input id="code" type="text" aria-label="Code" placeholder="ABCD-2345" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false">
+      <button id="connect" class="main">Connect</button>
+    </section>
+  </form>
+
+  <div id="connected" style="display:grid;gap:16px" hidden>
+    <p class="lamp">Connected to <span id="device"></span></p>
+
+    <section id="now" hidden>
+      <p id="state" class="lamp"></p>
+      <h2 id="title"></h2>
+      <p id="problem" class="muted" hidden></p>
+      <div id="timeline" hidden>
+        <input id="seek" type="range" min="0" max="1" value="0" aria-label="Position in the video">
+        <div class="times"><span id="at"></span><span id="length"></span></div>
+      </div>
+      <div class="row">
+        <button id="back">−10s</button>
+        <button id="toggle" class="main">Pause</button>
+        <button id="forward">+10s</button>
+      </div>
+      <button id="stop">Stop</button>
+    </section>
+
+    <section>
+      <h2>Play a video</h2>
+      <p class="muted">It starts right away on the other device.</p>
+      <button id="pickVideo" class="main">Choose a video</button>
+      <input id="video" type="file" accept="video/*" hidden>
+    </section>
+
+    <section>
+      <h2>Send files</h2>
+      <p class="muted">Photos, videos, documents, anything. The other device keeps a copy.</p>
+      <ul id="files"></ul>
+      <button id="pickFiles">Choose files</button>
+      <input id="many" type="file" multiple hidden>
+      <button id="cancel" hidden>Cancel sending</button>
+    </section>
+
+    <p class="muted">Keep this page open and the screen on until it's done. If you leave, playing and sending will stop.</p>
+  </div>
+  <video id="awake" src="/awake.mp4" playsinline loop preload="none" aria-hidden="true" tabindex="-1"></video>
+</main>
+<script src="/common.js"></script>
+<script>
+'use strict';
+const files = new Map();   // key → File, for as long as the page is open
+const rows = new Map();    // path → what is on screen for a sent file
+let status = {}, dragging = false, casting = false, nextKey = 1, idle = 0;
+
+async function resume() { return (await call('/web/reset', {})).get('name'); }
+
+/** An iPhone turns its screen off, and pauses this page, unless a video is playing. */
+const stayAwake = () => $('awake').play().catch(() => {});
+
+function offer(file) {
+  const key = 'f' + nextKey++;
+  files.set(key, file);
+  return { key, title: file.name, mime: file.type, size: file.size };
+}
+
+/** The other device says which piece of which file it needs next. */
+async function feed() {
+  const mine = session;
+  let misses = 0;
+  while (session === mine) {
+    try {
+      const r = await fetch('/web/need', { headers: { 'X-Session': mine }, cache: 'no-store' });
+      if (r.status === 403) return expired('Disconnected. Scan the code on the other device again.');
+      misses = 0;
+      for (const line of (await r.text()).split('\n').filter(Boolean)) {
+        const [id, key, from, to] = line.split(',');
+        give(id, key, Number(from), Number(to));
+      }
+    } catch {
+      if (++misses === 5) say("Can't reach the other device. Keep LocalCast open on it.");
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  }
+}
+
+async function give(id, key, from, to) {
+  try {
+    const file = files.get(key);
+    if (!file) throw 0;
+    await fetch('/web/chunk/' + id, { method: 'POST', headers: { 'X-Session': session }, body: file.slice(from, to + 1) });
+  } catch {
+    call('/web/fail', { id }).catch(() => {});
+  }
+}
+
+const STATES = { LOADING: 'Loading', PLAYING: 'Playing', PAUSED: 'Paused', ENDED: 'Finished', ERROR: "Can't play" };
+const isPlaying = () => status.state === 'PLAYING' || status.state === 'LOADING';
+
+function draw() {
+  show('now', casting);
+  $('state').textContent = `${STATES[status.state] || 'Loading'} on ${$('device').textContent}`;
+  $('toggle').textContent = isPlaying() ? 'Pause' : 'Play';
+  $('problem').textContent = status.error || '';
+  show('problem', !!status.error);
+  show('timeline', status.duration > 0);
+  $('seek').max = status.duration || 1;
+  if (!dragging) $('seek').value = status.position;
+  $('at').textContent = clock(dragging ? Number($('seek').value) : status.position || 0);
+  $('length').textContent = clock(status.duration || 0);
+}
+
+async function follow() {
+  const mine = session;
+  while (session === mine) {
+    await new Promise(r => setTimeout(r, 1000));
+    if (!casting && ![...rows.values()].some(r => r.active)) { $('awake').pause(); continue; }
+    try {
+      const answer = await call('/status');
+      status = { state: answer.get('state'), position: Number(answer.get('position')), duration: Number(answer.get('duration')), error: answer.get('error') };
+      for (const [name, value] of answer) if (name.startsWith('file:')) update(name.slice(5), value);
+      idle = status.state === 'IDLE' ? idle + 1 : 0;
+      if (idle >= 2) casting = false;
+      draw();
+    } catch { /* feed() reports a lost connection */ }
+  }
+}
+
+function addRow(name) {
+  const li = make('li'), note = make('span', 'muted', 'Waiting'), bar = make('progress');
+  bar.max = 100; bar.value = 0; bar.hidden = true;
+  bar.setAttribute('aria-label', 'Sending ' + name);
+  li.append(make('span', 'name', name), bar, note);
+  $('files').append(li);
+  return { li, note, bar, active: true };
+}
+
+function update(path, value) {
+  const row = rows.get(path);
+  if (!row || !row.active) return;
+  const [state, percent, ...rest] = value.split('|');
+  row.bar.hidden = state !== 'SAVING';
+  row.bar.value = Number(percent);
+  if (state === 'SAVING') row.note.textContent = percent + '%';
+  if (state === 'SAVED') { row.note.textContent = 'Sent'; row.note.className = 'lamp'; row.active = false; }
+  if (state === 'FAILED') { row.note.textContent = rest.join('|') || 'Not sent'; row.active = false; }
+  show('cancel', [...rows.values()].some(r => r.active));
+}
+
+$('pickVideo').onclick = () => { stayAwake(); $('video').click(); };
+$('pickFiles').onclick = () => { stayAwake(); $('many').click(); };
+
+$('video').onchange = async () => {
+  const file = $('video').files[0];
+  $('video').value = '';
+  if (!file) return;
+  say(''); stayAwake();
+  try {
+    await call('/web/play', offer(file));
+    $('title').textContent = file.name;
+    status = { state: 'LOADING', position: 0, duration: 0 }; idle = 0; casting = true;
+    draw();
+    $('now').scrollIntoView({ block: 'nearest' });
+  } catch (e) { say(e.status ? e.message : "Can't reach the other device."); }
+};
+
+$('many').onchange = async () => {
+  const picked = [...$('many').files];
+  $('many').value = '';
+  say(''); stayAwake();
+  for (const file of picked) {
+    const row = addRow(file.name);
+    try {
+      rows.set((await call('/web/file', offer(file))).get('path'), row);
+      show('cancel', true);
+    } catch (e) {
+      row.active = false;
+      row.note.textContent = 'Not sent';
+      say(e.status ? e.message : "Can't reach the other device.");
+    }
+  }
+};
+
+$('cancel').onclick = () => call('/cancel', {}).catch(e => say(e.message));
+
+const control = (action, position) => call('/control', position === undefined ? { action } : { action, position: Math.round(position) }).catch(e => say(e.message));
+const seek = to => { status.position = Math.max(0, Math.min(to, status.duration || to)); draw(); control('seek', status.position); };
+$('toggle').onclick = () => { const a = isPlaying() ? 'pause' : 'play'; status.state = a === 'play' ? 'PLAYING' : 'PAUSED'; draw(); control(a); };
+$('back').onclick = () => seek(status.position - 10000);
+$('forward').onclick = () => seek(status.position + 10000);
+$('stop').onclick = () => { casting = false; draw(); control('stop'); };
+$('seek').oninput = () => { dragging = true; $('at').textContent = clock(Number($('seek').value)); };
+$('seek').onchange = () => { dragging = false; seek(Number($('seek').value)); };
+
+start(() => { feed(); follow(); });
+</script>
+</body>
+</html>
