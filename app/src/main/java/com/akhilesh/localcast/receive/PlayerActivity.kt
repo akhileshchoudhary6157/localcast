@@ -19,6 +19,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.view.isVisible
 import androidx.core.view.updatePadding
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -44,6 +45,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var message: TextView
     private var current: IncomingCast? = null
+    private var firstStart = true
 
     private val askStorage = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) save() else showMessage("Allow storage access to save videos on this device.")
@@ -119,7 +121,12 @@ class PlayerActivity : ComponentActivity() {
         findViewById<TextView>(R.id.title).text = cast.title
         player.setMediaItem(MediaItem.fromUri(cast.url))
         player.prepare()
-        player.play()
+        playIfVisible()
+    }
+
+    /** Never plays sound from behind another app. */
+    private fun playIfVisible() {
+        player.playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
     }
 
     private fun obey(command: Command) {
@@ -128,7 +135,7 @@ class PlayerActivity : ComponentActivity() {
                 if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
                 if (player.playerError != null) player.prepare()
                 message.isVisible = false
-                player.play()
+                playIfVisible()
             }
             Command.Pause -> player.pause()
             is Command.Seek -> player.seekTo(command.positionMs)
@@ -187,6 +194,8 @@ class PlayerActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         Receiver.visibleScreens.incrementAndGet()
+        if (firstStart) player.play()
+        firstStart = false
     }
 
     override fun onStop() {

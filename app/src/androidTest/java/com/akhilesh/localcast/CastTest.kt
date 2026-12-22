@@ -147,6 +147,12 @@ class CastTest {
         assertEquals(PlayState.PAUSED, Receiver.playback.state)
         screenshot("7_player_again")
 
+        shell("input keyevent KEYCODE_HOME")
+        waitFor("receiver hidden again") { Receiver.visibleScreens.get() == 0 }
+        onMain { Sender.send(context, Command.Play) }
+        Thread.sleep(2000)
+        assertEquals("no sound from the background", PlayState.PAUSED, Receiver.playback.state)
+
         // A video shared from the gallery, while the receiver is not on screen, is turned down with a reason.
         context.startActivity(
             Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("video/mp4")
