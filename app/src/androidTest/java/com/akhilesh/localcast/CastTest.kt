@@ -24,6 +24,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -121,11 +122,17 @@ class CastTest {
         return uri to size
     }
 
+    @Before
+    fun startFresh() {
+        Saves.clearFinished()
+        onMain { Sender.disconnect(context) }
+    }
+
     @Test
     fun castControlAndSave() {
         val (video, size) = addTestVideo()
         val launch = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
-            .addCategory(if (isTv) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addCategory(if (isTv) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
         context.startActivity(launch)
         if (!isTv) {
             waitFor("home") { nodes().any { label(it) == "Receive" } }
