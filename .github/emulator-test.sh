@@ -5,6 +5,7 @@ mkdir -p shots
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell pm grant com.akhilesh.localcast android.permission.POST_NOTIFICATIONS 2>/dev/null
+adb shell pm grant com.akhilesh.localcast android.permission.READ_EXTERNAL_STORAGE 2>/dev/null
 adb shell pm grant com.akhilesh.localcast android.permission.WRITE_EXTERNAL_STORAGE 2>/dev/null
 # The emulator's own apps are slow to start and would cover ours with "not responding" boxes.
 adb shell settings put global hide_error_dialogs 1
