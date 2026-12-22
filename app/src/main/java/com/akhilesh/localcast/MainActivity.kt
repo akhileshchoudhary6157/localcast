@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.akhilesh.localcast.send.Sender
 import com.akhilesh.localcast.ui.HomeScreen
 import com.akhilesh.localcast.ui.LocalCastTheme
@@ -50,6 +51,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) takeShared(intent)
 
         setContent {
+            val sending by Sender.state.collectAsStateWithLifecycle()
             LocalCastTheme {
                 Box(Modifier.fillMaxSize().background(Night).safeDrawingPadding()) {
                     when (screen) {
@@ -60,7 +62,7 @@ class MainActivity : ComponentActivity() {
                 }
                 BackHandler(screen != Screen.HOME) { screen = Screen.HOME }
                 // Closing this screen would take away the app's permission to read the picked video.
-                BackHandler(screen == Screen.HOME && Sender.state.value.casting) { moveTaskToBack(true) }
+                BackHandler(screen == Screen.HOME && sending.casting) { moveTaskToBack(true) }
             }
         }
     }

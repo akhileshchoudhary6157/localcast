@@ -201,6 +201,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        // Covers the system closing this screen without calling finish().
+        if (isFinishing) Receiver.playerClosed(current)
         player.release()
         super.onDestroy()
     }

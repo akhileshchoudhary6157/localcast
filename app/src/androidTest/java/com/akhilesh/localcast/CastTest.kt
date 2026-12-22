@@ -97,7 +97,9 @@ class CastTest {
     @Test
     fun castControlAndSave() {
         val (video, size) = addTestVideo()
-        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val launch = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(launch)
         waitFor("home") { nodes().any { label(it) == "Receive" } }
         screenshot("1_home")
         tap("Send")
@@ -136,15 +138,28 @@ class CastTest {
         }
         screenshot("6_saved")
 
-        // The sender's controls, seen on their own screen while the cast is on.
-        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        waitFor("status") { Sender.state.value.casting }
-        screenshot("7_back_in_app")
+        // Leaving and coming back keeps the player.
+        shell("input keyevent KEYCODE_HOME")
+        waitFor("receiver hidden") { Receiver.visibleScreens.get() == 0 }
+        context.startActivity(launch)
+        waitFor("player is back") { Receiver.visibleScreens.get() == 1 }
+        assertEquals(PlayState.PAUSED, Receiver.playback.state)
+        screenshot("7_player_again")
+
+        // A video shared from the gallery, while the receiver is not on screen, is turned down with a reason.
+        context.startActivity(
+            Intent(context, MainActivity::class.java).setAction(Intent.ACTION_SEND).setType("video/mp4")
+                .putExtra(Intent.EXTRA_STREAM, video)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK),
+        )
+        waitFor("refusal") { Sender.state.value.message?.startsWith("Open LocalCast on") == true }
+        assertTrue(Sender.state.value.casting)
+        screenshot("8_sender_controls")
 
         onMain { Sender.send(context, Command.Stop) }
         waitFor("everything stopped") { !Sender.state.value.casting && Receiver.cast.value == null }
         Thread.sleep(1500)
         assertTrue("service gone", !shell("dumpsys activity services com.akhilesh.localcast").contains("CastService"))
-        screenshot("8_after_stop")
+        screenshot("9_after_stop")
     }
 }
