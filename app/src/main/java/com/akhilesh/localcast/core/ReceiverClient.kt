@@ -11,14 +11,21 @@ class RefusedException(message: String) : IOException(message)
 class ReceiverClient private constructor(private val base: String, private val session: String, val name: String) {
 
     fun cast(port: Int, path: String, file: MediaFile) {
-        call(
-            "$base/cast", session,
-            mapOf(
-                "port" to "$port", "path" to path, "title" to file.title,
-                "mime" to file.mime, "size" to "${file.size}",
-            ),
-        )
+        call("$base/cast", session, describe(port, path, file))
     }
+
+    fun sendFile(port: Int, path: String, file: MediaFile) {
+        call("$base/file", session, describe(port, path, file))
+    }
+
+    fun cancelFiles() {
+        call("$base/cancel", session, emptyMap())
+    }
+
+    private fun describe(port: Int, path: String, file: MediaFile) = mapOf(
+        "port" to "$port", "path" to path, "title" to file.title,
+        "mime" to file.mime, "size" to "${file.size}",
+    )
 
     fun send(command: Command) {
         call("$base/control", session, command.toForm())

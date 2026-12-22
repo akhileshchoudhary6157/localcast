@@ -28,7 +28,7 @@ class HttpRequest(
 class HttpResponse(
     val status: Int,
     val headers: Map<String, String> = emptyMap(),
-    /** -1 when unknown; the end of the body is then the end of the connection. */
+    /** -1 when unknown. */
     val length: Long = 0,
     val body: (OutputStream) -> Unit = {},
 ) {
@@ -183,10 +183,29 @@ class HttpServer(private val handler: (HttpRequest) -> HttpResponse) {
         val head = StringBuilder("HTTP/1.1 ${response.status} ${REASONS[response.status] ?: "Status"}\r\n")
         response.headers.forEach { (k, v) -> head.append("$k: $v\r\n") }
         if (response.length >= 0) head.append("Content-Length: ${response.length}\r\n")
+        else head.append("Transfer-Encoding: chunked\r\n")
         head.append("Connection: close\r\n\r\n")
         output.write(head.toString().toByteArray())
-        if (withBody) response.body(output)
+        if (withBody) {
+            if (response.length >= 0) {
+                response.body(output)
+            } else {
+                // Chunks have an explicit end, so a dropped connection can't pass for a finished file.
+                response.body(Chunks(output))
+                output.write("0\r\n\r\n".toByteArray())
+            }
+        }
         output.flush()
+    }
+
+    private class Chunks(private val out: OutputStream) : OutputStream() {
+        override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len == 0) return
+            out.write("${len.toString(16)}\r\n".toByteArray())
+            out.write(b, off, len)
+            out.write("\r\n".toByteArray())
+        }
     }
 
     private companion object {

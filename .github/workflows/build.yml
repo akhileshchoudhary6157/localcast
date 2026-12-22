@@ -24,6 +24,14 @@ jobs:
         with: { name: LocalCast, path: out/LocalCast.apk }
 
   emulator:
+    name: emulator (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: phone, api: 34, target: default, arch: x86_64, profile: pixel_6 }
+          # An older TV also covers the way Android 9 and earlier save files.
+          - { name: tv, api: 28, target: android-tv, arch: x86, profile: tv_1080p }
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -38,13 +46,13 @@ jobs:
       - run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
       - uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
-          target: default
-          arch: x86_64
-          profile: pixel_6
+          api-level: ${{ matrix.api }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          profile: ${{ matrix.profile }}
           cores: 4
           disable-animations: true
           script: bash .github/emulator-test.sh
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: screenshots, path: shots }
+        with: { name: "screenshots-${{ matrix.name }}", path: shots }

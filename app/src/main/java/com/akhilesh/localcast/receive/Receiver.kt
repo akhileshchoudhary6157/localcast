@@ -1,9 +1,12 @@
 package com.akhilesh.localcast.receive
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import com.akhilesh.localcast.LocalNetwork
 import com.akhilesh.localcast.core.Command
-import com.akhilesh.localcast.core.IncomingCast
+import com.akhilesh.localcast.core.Incoming
 import com.akhilesh.localcast.core.PairInfo
 import com.akhilesh.localcast.core.PlayState
 import com.akhilesh.localcast.core.PlaybackStatus
@@ -28,7 +31,7 @@ object Receiver : ReceiverServer.Listener {
     private val _state = MutableStateFlow(ReceiveState())
     val state = _state.asStateFlow()
 
-    private val _cast = MutableStateFlow<IncomingCast?>(null)
+    private val _cast = MutableStateFlow<Incoming?>(null)
     val cast = _cast.asStateFlow()
 
     private val _commands =
@@ -45,9 +48,13 @@ object Receiver : ReceiverServer.Listener {
     private var server: ReceiverServer? = null
     private var name = ""
 
+    @Volatile
+    private var app: Context? = null
+
     /** Starts listening if needed, and keeps the QR code right when the network changes. */
     @Synchronized
     fun listen(context: Context) {
+        app = context.applicationContext
         val running = server ?: run {
             name = LocalNetwork.deviceName(context)
             ReceiverServer(name, this).also { server = it }
@@ -73,7 +80,7 @@ object Receiver : ReceiverServer.Listener {
     }
 
     /** The player closed. Only clears [closed], in case another video has just arrived. */
-    fun playerClosed(closed: IncomingCast?) {
+    fun playerClosed(closed: Incoming?) {
         if (_cast.compareAndSet(closed, null)) playback = PlaybackStatus()
     }
 
@@ -81,7 +88,7 @@ object Receiver : ReceiverServer.Listener {
         it.copy(pairing = it.pairing?.copy(code = newCode), senderName = senderName)
     }
 
-    override fun onCast(cast: IncomingCast): Boolean {
+    override fun onCast(cast: Incoming): Boolean {
         if (visibleScreens.get() == 0) return false
         playback = PlaybackStatus(PlayState.LOADING)
         _cast.value = cast
@@ -94,5 +101,22 @@ object Receiver : ReceiverServer.Listener {
         _commands.tryEmit(command)
     }
 
-    override fun status() = playback.copy(saving = SaveService.state.value is SaveState.Saving)
+    override fun onFile(file: Incoming): String? {
+        val context = app ?: return "Open LocalCast on $name, then try again."
+        // Android only lets an app start saving while it is on screen, unless it is already at it.
+        if (visibleScreens.get() == 0) return "Open LocalCast on $name, then try again."
+        if (!canSave(context)) return "Allow storage access on $name, then send again."
+        Saves.add(context, file)
+        return null
+    }
+
+    override fun onCancelFiles(urlPrefix: String) = Saves.cancel(urlPrefix)
+
+    override fun status() = playback
+
+    override fun transfers() = Saves.transfers()
+
+    /** Android 9 and older need permission to save. */
+    fun canSave(context: Context) = Build.VERSION.SDK_INT >= 29 ||
+        context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
 }

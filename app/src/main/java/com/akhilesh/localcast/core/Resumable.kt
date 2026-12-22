@@ -5,7 +5,7 @@ import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Copies a video from the sender, carrying on from where it stopped if the Wi-Fi drops. */
+/** Copies a file from the sender, carrying on from where it stopped if the Wi-Fi drops. */
 object Resumable {
     fun download(
         url: String,
@@ -26,8 +26,8 @@ object Resumable {
                 connection.setRequestProperty("Accept-Encoding", "identity")
                 if (done > 0) connection.setRequestProperty("Range", "bytes=$done-")
                 val status = connection.responseCode
-                if (status == 404) throw RefusedException("The sender stopped sharing this video.")
-                if (status != (if (done > 0) 206 else 200)) throw RefusedException("The sender can't resume this video.")
+                if (status == 404) throw RefusedException("The sender stopped sharing this file.")
+                if (status != (if (done > 0) 206 else 200)) throw RefusedException("The sender can't resume this file.")
                 if (done == 0L) total = connection.getHeaderField("Content-Length")?.toLongOrNull() ?: -1
                 val buffer = ByteArray(64 * 1024)
                 connection.inputStream.use { input ->

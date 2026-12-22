@@ -10,14 +10,16 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 
-/** A video the person picked. Read straight from where it is, never copied. */
-class PhoneVideo private constructor(
+/** A video or other file the person picked. Read straight from where it is, never copied. */
+class PhoneFile private constructor(
     private val context: Context,
     val uri: Uri,
     override val title: String,
     override val mime: String,
     override val size: Long,
 ) : MediaFile {
+
+    val isVideo: Boolean get() = mime.startsWith("video/")
 
     override fun open(offset: Long): InputStream {
         val descriptor = context.contentResolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException()
@@ -42,8 +44,8 @@ class PhoneVideo private constructor(
     }
 
     companion object {
-        /** Blocks. Throws if the video can't be read. */
-        fun from(context: Context, uri: Uri): PhoneVideo {
+        /** Blocks. Throws if the file can't be read. */
+        fun from(context: Context, uri: Uri): PhoneFile {
             val resolver = context.contentResolver
             var name: String? = null
             var size = -1L
@@ -54,12 +56,12 @@ class PhoneVideo private constructor(
                 }
             }
             val descriptor = resolver.openFileDescriptor(uri, "r") ?: throw FileNotFoundException()
-            descriptor.use { if (it.statSize > 0) size = it.statSize }
-            return PhoneVideo(
+            descriptor.use { if (it.statSize >= 0) size = it.statSize }
+            return PhoneFile(
                 context.applicationContext, uri,
-                title = name ?: uri.lastPathSegment ?: "Video",
-                mime = resolver.getType(uri)?.takeIf { it.startsWith("video/") } ?: "video/mp4",
-                size = if (size > 0) size else -1,
+                title = name ?: uri.lastPathSegment ?: "File",
+                mime = resolver.getType(uri) ?: "application/octet-stream",
+                size = size,
             )
         }
     }

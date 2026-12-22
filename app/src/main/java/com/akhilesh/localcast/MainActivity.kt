@@ -61,8 +61,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 BackHandler(screen != Screen.HOME) { screen = Screen.HOME }
-                // Closing this screen would take away the app's permission to read the picked video.
-                BackHandler(screen == Screen.HOME && sending.casting) { moveTaskToBack(true) }
+                // Closing this screen would take away the app's permission to read what was picked.
+                BackHandler(screen == Screen.HOME && (sending.casting || sending.sendingFiles)) { moveTaskToBack(true) }
             }
         }
     }
@@ -77,14 +77,17 @@ class MainActivity : ComponentActivity() {
         outState.putString(KEY_SCREEN, screen.name)
     }
 
-    /** A video shared from the gallery or another app. */
+    /** Something shared from the gallery or another app. */
     private fun takeShared(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_SEND) return
-        val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java) ?: return
-        // Only content addresses: a file path could point another app at our own private files.
-        if (uri.scheme != "content") return
+        val uris = when (intent?.action) {
+            Intent.ACTION_SEND -> listOfNotNull(IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java))
+            Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+            else -> return
+        }.filter { it.scheme == "content" } // A file path could point another app at our own private files.
+        if (uris.isEmpty()) return
         screen = Screen.SEND
-        Sender.pick(this, uri)
+        val type = contentResolver.getType(uris[0]) ?: intent.type.orEmpty()
+        if (uris.size == 1 && type.startsWith("video/")) Sender.pickVideo(this, uris[0]) else Sender.pickFiles(this, uris)
     }
 
     private companion object {

@@ -2,6 +2,7 @@ package com.akhilesh.localcast
 
 import android.content.ContentValues
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
@@ -14,22 +15,26 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.akhilesh.localcast.core.Command
 import com.akhilesh.localcast.core.PairInfo
 import com.akhilesh.localcast.core.PlayState
+import com.akhilesh.localcast.core.TransferState
 import com.akhilesh.localcast.receive.Receiver
-import com.akhilesh.localcast.receive.SaveService
-import com.akhilesh.localcast.receive.SaveState
+import com.akhilesh.localcast.receive.Saves
 import com.akhilesh.localcast.send.Sender
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import kotlin.random.Random
 
-/** One device plays both parts: it casts a video to itself over the real servers and player. */
+/** One device plays both parts: it casts a video and sends files to itself over the real servers and player. */
 @RunWith(AndroidJUnit4::class)
 class CastTest {
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private val device = instrumentation.uiAutomation
+    private val isTv = context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
 
     private fun shell(command: String): String =
         ParcelFileDescriptor.AutoCloseInputStream(device.executeShellCommand(command)).use { String(it.readBytes()) }
@@ -68,7 +73,7 @@ class CastTest {
             Thread.sleep(100)
         }
         screenshot("failed")
-        fail("Timed out waiting for: $what. Sender=${Sender.state.value} Receiver=${Receiver.playback} Save=${SaveService.state.value}")
+        fail("Timed out waiting for: $what. Sender=${Sender.state.value} Receiver=${Receiver.playback} Saves=${Saves.items.value}")
     }
 
     private fun tap(text: String) {
@@ -77,6 +82,22 @@ class CastTest {
             while (target != null && !target.isClickable) target = target.parent
             target?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true
         }
+    }
+
+    /** Walks to a button with the remote's arrows and presses it, as someone on a sofa would. */
+    private fun remoteTo(text: String, direction: String) {
+        repeat(8) {
+            val focused = nodes().firstOrNull { it.isFocused }
+            Log.i("LCUI", "remote is on ${focused?.let(::label)}")
+            if (focused != null && label(focused) == text) {
+                shell("input keyevent KEYCODE_DPAD_CENTER")
+                return
+            }
+            shell("input keyevent $direction")
+            Thread.sleep(500)
+        }
+        screenshot("failed")
+        fail("The remote can't reach '$text'")
     }
 
     private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
@@ -100,14 +121,17 @@ class CastTest {
     fun castControlAndSave() {
         val (video, size) = addTestVideo()
         val launch = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
-            .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .addCategory(if (isTv) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(launch)
-        waitFor("home") { nodes().any { label(it) == "Receive" } }
-        screenshot("1_home")
-        tap("Send")
-        screenshot("2_send")
-        shell("input keyevent KEYCODE_BACK")
-        tap("Receive")
+        if (!isTv) {
+            waitFor("home") { nodes().any { label(it) == "Receive" } }
+            screenshot("1_home")
+            tap("Send")
+            screenshot("2_send")
+            shell("input keyevent KEYCODE_BACK")
+            tap("Receive")
+        }
+        // A TV opens on this screen by itself.
         waitFor("QR code") { Receiver.state.value.pairing != null }
         screenshot("3_receive")
 
@@ -115,7 +139,23 @@ class CastTest {
         onMain { Sender.pair(context, info) }
         waitFor("pairing") { Sender.state.value.receiver != null }
         screenshot("4_paired")
-        onMain { Sender.pick(context, video) }
+
+        // Several files at once, one of them with a name that needs cleaning up.
+        val documents = listOf("Notes यात्रा.txt" to 2_000, "Big archive.zip" to 30_000_000, "Empty.dat" to 0).map { (name, length) ->
+            File(context.cacheDir, name).apply { writeBytes(Random(length).nextBytes(length)) }
+        }
+        onMain { Sender.pickFiles(context, documents.map(Uri::fromFile) + video) }
+        waitFor("files") { Sender.state.value.files.let { f -> f.size == 4 && f.none { it.transfer == null || it.transfer?.active == true } } }
+        for (sent in Sender.state.value.files) assertEquals(sent.file.title, TransferState.SAVED, sent.transfer?.state)
+        for ((index, item) in Saves.items.value.withIndex()) {
+            assertEquals(if (index < 3) "Download/LocalCast" else "Movies/LocalCast", item.folder)
+            val copy = context.contentResolver.openInputStream(item.uri!!)!!.use { it.readBytes() }
+            if (index < 3) assertArrayEquals(documents[index].readBytes(), copy) else assertEquals(size, copy.size.toLong())
+        }
+        waitFor("sharing stopped") { !shell("dumpsys activity services com.akhilesh.localcast").contains("CastService") }
+        screenshot("4b_received")
+
+        onMain { Sender.pickVideo(context, video) }
         waitFor("playback", 60) { Sender.state.value.status.let { it.state == PlayState.PLAYING && it.positionMs > 1500 } }
         assertEquals(40_000.0, Sender.state.value.status.durationMs.toDouble(), 500.0)
         assertTrue("sharing notification", shell("dumpsys activity services com.akhilesh.localcast").contains("CastService"))
@@ -126,17 +166,11 @@ class CastTest {
         onMain { Sender.send(context, Command.Pause) }
         waitFor("pause") { Receiver.playback.state == PlayState.PAUSED }
 
-        tap("Save to this device")
-        waitFor("save") { SaveService.state.value is SaveState.Saved || SaveService.state.value is SaveState.Failed }
-        assertTrue("${SaveService.state.value}", SaveService.state.value is SaveState.Saved)
-        context.contentResolver.query(
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media.SIZE),
-            "${MediaStore.Video.Media.RELATIVE_PATH} = ? AND ${MediaStore.Video.Media.IS_PENDING} = 0",
-            arrayOf("Movies/LocalCast/"), null,
-        )!!.use {
-            assertTrue("saved file is in the gallery", it.moveToFirst())
-            assertEquals(size, it.getLong(0))
-        }
+        if (isTv) remoteTo("Save to this device", "KEYCODE_DPAD_UP") else tap("Save to this device")
+        val url = Receiver.cast.value!!.url
+        waitFor("save") { Saves.find(url)?.active == false }
+        assertEquals(TransferState.SAVED, Saves.find(url)!!.state)
+        assertEquals(size, context.contentResolver.openInputStream(Saves.find(url)!!.uri!!)!!.use { it.readBytes().size.toLong() })
         screenshot("6_saved")
 
         // Leaving and coming back keeps the player.

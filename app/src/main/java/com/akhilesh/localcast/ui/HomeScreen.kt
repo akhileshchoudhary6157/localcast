@@ -35,10 +35,10 @@ fun HomeScreen(onSend: () -> Unit, onReceive: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxSize().padding(20.dp)) {
         val wide = maxWidth > maxHeight
         val send: @Composable (Modifier) -> Unit = {
-            Choice(it, true, R.drawable.ic_send, "Send", "Play a video from this device on another screen", onSend)
+            Choice(it, true, R.drawable.ic_send, "Send", "Play a video or send files to another device", onSend)
         }
         val receive: @Composable (Modifier) -> Unit = {
-            Choice(it, false, R.drawable.ic_screen, "Receive", "Show a code here and play what another phone sends", onReceive)
+            Choice(it, false, R.drawable.ic_screen, "Receive", "Show a code here, then play or keep what another phone sends", onReceive)
         }
         if (wide) {
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {

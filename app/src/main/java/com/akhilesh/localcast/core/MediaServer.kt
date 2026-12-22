@@ -4,7 +4,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
 
-/** A video on the sender. */
+/** A video or other file on the sender. */
 interface MediaFile {
     val title: String
     val mime: String
@@ -13,7 +13,7 @@ interface MediaFile {
     fun open(offset: Long): InputStream
 }
 
-/** Runs on the sender. Serves only the videos that were cast, each at an unguessable address. */
+/** Runs on the sender. Serves only what was cast or sent, each at an unguessable address. */
 class MediaServer {
     private val files = ConcurrentHashMap<String, MediaFile>()
     private val server = HttpServer(::handle)
@@ -37,7 +37,7 @@ class MediaServer {
     }
 
     private fun handle(request: HttpRequest): HttpResponse {
-        val file = files[request.path] ?: return HttpResponse.error(404, "Video not found")
+        val file = files[request.path] ?: return HttpResponse.error(404, "File not found")
         if (request.method != "GET" && request.method != "HEAD") return HttpResponse.error(405, "Not allowed")
         val headers = mutableMapOf("Content-Type" to file.mime, "Cache-Control" to "no-store")
         if (file.size < 0) return HttpResponse(200, headers, -1) { out -> copy(file, 0, Long.MAX_VALUE, out) }

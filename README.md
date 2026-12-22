@@ -1,6 +1,6 @@
 # LocalCast
 
-Cast any video from an Android phone to an Android TV or another phone, straight over Wi-Fi. No account and no internet needed.
+Cast any video, and send any file, from an Android phone to an Android TV or another phone, straight over Wi-Fi. No account and no internet needed.
 
 The same app does both jobs:
 
@@ -9,7 +9,17 @@ The same app does both jobs:
 3. Pick a video. It plays on the other device, and your phone becomes the remote.
 4. On the receiving device, tap **Save to this device** to keep a copy in `Movies/LocalCast`.
 
-You can also share a video to LocalCast from the gallery, or type the address and code if a device has no camera.
+## Send files
+
+Connect the same way, then tap **Choose files** under **Send files**. Pick as many as you like. The other device saves them without asking, in `LocalCast` folders inside `Movies`, `Pictures`, `Music` and `Download`. Both devices need version 2.
+
+## Chromecast
+
+TVs with Chromecast show up under **Or use Chromecast**, and play videos without LocalCast installed. They play mostly MP4 files, and can't receive files.
+
+## Other ways in
+
+You can also share videos and files to LocalCast from the gallery or a file manager, or type the address and code if a device has no camera.
 
 ## Get the app
 
@@ -18,7 +28,7 @@ Open the latest run under **Actions**, download **LocalCast** at the bottom of t
 ## Good to know
 
 - Both devices must be on the same Wi-Fi, or one connected to the other's hotspot. Guest networks usually block devices from reaching each other.
-- The receiver needs LocalCast installed, so this works on Android TV, Google TV and Fire TV, but not on Samsung or LG TVs.
+- LocalCast can be installed on Android TV, Google TV and Fire TV, but not on Samsung or LG TVs. Those need a Chromecast.
 - Videos are not converted. If the receiver can't play a format, it can still save the file.
 - Each code works once. Traffic on your Wi-Fi is not encrypted, so use a network you trust.
 

@@ -1,184 +1,207 @@
 package com.akhilesh.localcast.receive
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
 import android.content.ContentValues
-import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.MediaStore
+import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.akhilesh.localcast.Notifications
 import com.akhilesh.localcast.R
 import com.akhilesh.localcast.core.RefusedException
 import com.akhilesh.localcast.core.Resumable
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import com.akhilesh.localcast.core.TransferState
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-sealed interface SaveState {
-    val url: String
-
-    data class Saving(override val url: String, val title: String, val done: Long, val total: Long) : SaveState {
-        val percent: Int? get() = if (total > 0) (done * 100 / total).toInt() else null
-    }
-    data class Saved(override val url: String, val title: String) : SaveState
-    data class Failed(override val url: String, val title: String, val reason: String) : SaveState
-}
-
-/** Saves the video being cast into Movies/LocalCast, and carries on if the player is closed. */
+/** Saves what is in [Saves], and carries on if the app is closed. */
 class SaveService : Service() {
-    @Volatile
-    private var cancelled = false
+    private val lock = Any()
+    private var working = false
+    private var lastStart = 0
 
     override fun onBind(intent: Intent?) = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val url = intent?.getStringExtra(EXTRA_URL)
-        val title = intent?.getStringExtra(EXTRA_TITLE)
-        val mime = intent?.getStringExtra(EXTRA_MIME)
         ServiceCompat.startForeground(
-            this, Notifications.SAVING_ID, progress(title.orEmpty(), null),
+            this, Notifications.SAVING_ID, progress("Saving", ""),
             if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
         )
-        if (url == null || title == null || mime == null) {
-            if (_state.value !is SaveState.Saving) stopSelf()
-            return START_NOT_STICKY
-        }
-        thread(name = "save") {
-            val result = save(url, title, mime)
-            _state.value = result
-            val text = when (result) {
-                is SaveState.Failed -> result.reason
-                else -> "In your gallery, under Movies/LocalCast"
+        synchronized(lock) {
+            lastStart = startId
+            if (!working) {
+                working = true
+                thread(name = "save") { work() }
             }
-            val heading = if (result is SaveState.Failed) "Couldn't save $title" else "Saved $title"
-            notify(Notifications.SAVED_ID, Notifications.builder(this, R.drawable.ic_screen, heading, text).setAutoCancel(true).build())
-            stopSelf()
         }
         return START_NOT_STICKY
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
-        cancelled = true
+        Saves.cancel()
         stopSelf()
     }
 
-    override fun onDestroy() {
-        cancelled = true
-        super.onDestroy()
-    }
-
     @Suppress("DEPRECATION")
-    private fun save(url: String, title: String, mime: String): SaveState {
+    private fun work() {
         val cpu = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "localcast:save")
         val wifi = applicationContext.getSystemService(WifiManager::class.java)
             ?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "localcast:save")
-        var target: Target? = null
-        return try {
+        val saved = mutableListOf<SaveItem>()
+        try {
             cpu.acquire(6 * 60 * 60 * 1000L)
             wifi?.acquire()
-            target = createTarget(safeName(title), mime)
-            var lastUpdate = 0L
-            target.stream.buffered(256 * 1024).use { out ->
-                Resumable.download(url, out, isCancelled = { cancelled }) { done, total ->
-                    val now = System.nanoTime()
-                    if (now - lastUpdate > 500_000_000) {
-                        lastUpdate = now
-                        val saving = SaveState.Saving(url, title, done, total)
-                        _state.value = saving
-                        notify(Notifications.SAVING_ID, progress(title, saving.percent))
+            while (true) {
+                val item = Saves.takeNext()
+                if (item != null) {
+                    save(item)
+                    Saves.find(item.source.url)?.takeIf { it.state == TransferState.SAVED }?.let(saved::add)
+                    continue
+                }
+                synchronized(lock) {
+                    // Something may have been added since; its start call then finds us still working.
+                    if (Saves.items.value.none { it.state == TransferState.WAITING }) {
+                        working = false
+                        stopSelf(lastStart)
+                        return
                     }
                 }
             }
-            target.finish()
-            SaveState.Saved(url, title)
+        } finally {
+            if (cpu.isHeld) cpu.release()
+            if (wifi?.isHeld == true) wifi.release()
+            if (saved.isNotEmpty()) announce(saved)
+        }
+    }
+
+    private fun announce(saved: List<SaveItem>) {
+        val title = if (saved.size == 1) "Saved ${saved[0].source.title}" else "Saved ${saved.size} files"
+        val places = saved.map { it.folder }.distinct().joinToString(", ")
+        notify(Notifications.SAVED_ID, Notifications.builder(this, R.drawable.ic_file, title, "In $places").setAutoCancel(true).build())
+    }
+
+    private fun save(item: SaveItem) {
+        val source = item.source
+        var target: Destination? = null
+        fun cancelled() = Saves.find(source.url)?.active != true
+        try {
+            target = destination(safeName(source.title), source.mime.ifEmpty { "application/octet-stream" }, item.folder)
+            var lastUpdate = 0L
+            target.stream.buffered(256 * 1024).use { out ->
+                val length = Resumable.download(source.url, out, isCancelled = ::cancelled) { done, _ ->
+                    val now = System.nanoTime()
+                    if (now - lastUpdate > 500_000_000) {
+                        lastUpdate = now
+                        Saves.change(source.url) { it.copy(done = done) }
+                        notify(Notifications.SAVING_ID, progress("Saving ${source.title}", "${Saves.find(source.url)?.percent ?: 0}%"))
+                    }
+                }
+                Saves.change(source.url) { it.copy(done = length) }
+            }
+            if (cancelled()) throw RefusedException("Cancelled")
+            val uri = target.finish()
+            Saves.change(source.url) { it.copy(state = TransferState.SAVED, uri = uri) }
         } catch (e: Exception) {
             runCatching { target?.discard?.invoke() }
             val reason = when (e) {
                 is RefusedException -> e.message ?: "The sender refused."
-                is IOException -> "The connection to the sender was lost, or storage is full."
+                is IOException -> "The connection was lost, or storage is full."
                 else -> "This device didn't allow saving the file."
             }
-            SaveState.Failed(url, title, reason)
-        } finally {
-            if (cpu.isHeld) cpu.release()
-            if (wifi?.isHeld == true) wifi.release()
+            Saves.change(source.url) { it.copy(state = TransferState.FAILED, note = reason) }
         }
     }
 
-    private class Target(val stream: OutputStream, val finish: () -> Unit, val discard: () -> Unit)
+    private class Destination(val stream: OutputStream, val finish: () -> Uri?, val discard: () -> Unit)
 
-    private fun createTarget(name: String, mime: String): Target {
-        if (Build.VERSION.SDK_INT >= 29) {
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, name)
-                put(MediaStore.Video.Media.MIME_TYPE, mime)
-                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/LocalCast")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
-            }
-            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = contentResolver.insert(collection, values) ?: throw IOException("No place to save")
-            val stream = contentResolver.openOutputStream(uri) ?: throw IOException("No place to save")
-            return Target(
-                stream,
-                finish = {
-                    val done = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
-                    contentResolver.update(uri, done, null, null)
-                },
-                discard = { contentResolver.delete(uri, null, null) },
-            )
+    private fun destination(name: String, mime: String, folder: String): Destination {
+        if (Build.VERSION.SDK_INT < 29) return oldDestination(name, mime, folder)
+        val collection = when (folder.substringBefore('/')) {
+            "Movies" -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            "Pictures" -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            "Music" -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            else -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         }
-        @Suppress("DEPRECATION")
-        val folder = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "LocalCast")
-        folder.mkdirs()
-        val dot = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
-        val file = generateSequence(0) { it + 1 }
-            .map { File(folder, if (it == 0) name else "${name.take(dot)} ($it)${name.drop(dot)}") }
-            .first { !it.exists() }
-        return Target(
-            file.outputStream(),
-            finish = { MediaScannerConnection.scanFile(this, arrayOf(file.path), arrayOf(mime), null) },
-            discard = { file.delete() },
+        return newDestination(collection, name, mime, folder)
+    }
+
+    @RequiresApi(29)
+    private fun newDestination(collection: Uri, name: String, mime: String, folder: String): Destination {
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = contentResolver.insert(collection, values) ?: throw IOException("No place to save")
+        val stream = contentResolver.openOutputStream(uri) ?: throw IOException("No place to save")
+        return Destination(
+            stream,
+            finish = {
+                val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                contentResolver.update(uri, done, null, null)
+                uri
+            },
+            discard = { contentResolver.delete(uri, null, null) },
         )
     }
 
-    private fun safeName(title: String) =
-        title.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_").trim().trimStart('.').take(120).ifEmpty { "Video" }
-
-    private fun progress(title: String, percent: Int?) =
-        Notifications.builder(this, R.drawable.ic_screen, "Saving $title", percent?.let { "$it%" }.orEmpty())
-            .setOngoing(true).setProgress(100, percent ?: 0, percent == null).build()
-
-    private fun notify(id: Int, notification: android.app.Notification) =
-        getSystemService(NotificationManager::class.java).notify(id, notification)
-
-    companion object {
-        private const val EXTRA_URL = "url"
-        private const val EXTRA_TITLE = "title"
-        private const val EXTRA_MIME = "mime"
-
-        private val _state = MutableStateFlow<SaveState?>(null)
-        val state = _state.asStateFlow()
-
-        /** One at a time. Does nothing while a save is running. */
-        fun save(context: Context, url: String, title: String, mime: String) {
-            if (_state.value is SaveState.Saving) return
-            _state.value = SaveState.Saving(url, title, 0, -1)
-            val intent = Intent(context, SaveService::class.java)
-                .putExtra(EXTRA_URL, url).putExtra(EXTRA_TITLE, title)
-                .putExtra(EXTRA_MIME, mime.ifEmpty { "video/mp4" })
-            ContextCompat.startForegroundService(context, intent)
-        }
+    @Suppress("DEPRECATION")
+    private fun oldDestination(name: String, mime: String, folder: String): Destination {
+        val directory = File(Environment.getExternalStorageDirectory(), folder)
+        directory.mkdirs()
+        val (stem, extension) = split(name)
+        val file = generateSequence(0) { it + 1 }
+            .map { File(directory, if (it == 0) name else "$stem ($it)$extension") }
+            .first { !it.exists() }
+        return Destination(file.outputStream(), finish = { scan(file, mime) }, discard = { file.delete() })
     }
+
+    /** Puts the file in the gallery and gets an address other apps may open. */
+    private fun scan(file: File, mime: String): Uri? {
+        val ready = CountDownLatch(1)
+        var found: Uri? = null
+        MediaScannerConnection.scanFile(this, arrayOf(file.path), arrayOf(mime)) { _, uri ->
+            found = uri
+            ready.countDown()
+        }
+        ready.await(5, TimeUnit.SECONDS)
+        return found
+    }
+
+    private fun split(name: String): Pair<String, String> {
+        val dot = name.lastIndexOf('.').takeIf { it > 0 && name.length - it <= 12 } ?: name.length
+        return name.take(dot) to name.drop(dot)
+    }
+
+    private fun safeName(title: String): String {
+        val clean = title.replace(Regex("""[\\/:*?"<>|\p{Cntrl}]"""), "_").trim().trimStart('.')
+        val (stem, extension) = split(clean)
+        // Long names in some scripts take three bytes a letter, and the limit is 255 bytes.
+        return stem.take(70).ifBlank { "File" } + extension
+    }
+
+    private fun progress(title: String, text: String): Notification {
+        val now = Saves.items.value.firstOrNull { it.state == TransferState.SAVING }
+        val known = now != null && now.source.size > 0
+        return Notifications.builder(this, R.drawable.ic_file, title, text)
+            .setOngoing(true).setProgress(100, now?.percent ?: 0, !known).build()
+    }
+
+    private fun notify(id: Int, notification: Notification) =
+        getSystemService(NotificationManager::class.java).notify(id, notification)
 }

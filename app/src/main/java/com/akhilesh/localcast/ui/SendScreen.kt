@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
@@ -52,8 +53,11 @@ import com.akhilesh.localcast.R
 import com.akhilesh.localcast.core.Command
 import com.akhilesh.localcast.core.PairInfo
 import com.akhilesh.localcast.core.PlayState
+import com.akhilesh.localcast.core.TransferState
+import com.akhilesh.localcast.send.Chromecast
 import com.akhilesh.localcast.send.ScanActivity
 import com.akhilesh.localcast.send.SendState
+import com.akhilesh.localcast.send.SentFile
 import com.akhilesh.localcast.send.Sender
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -73,6 +77,7 @@ fun SendScreen(onBack: () -> Unit) {
                 if (state.casting) NowCasting(state)
                 ReceiverPanel(state)
                 VideoPanel(state)
+                FilesPanel(state)
                 state.busy?.let {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
@@ -113,7 +118,7 @@ private fun PanelText(text: String) = Text(text, color = Muted, fontSize = 16.sp
 private fun ReceiverPanel(state: SendState) {
     if (state.receiver != null) {
         if (!state.casting) PanelBox {
-            PanelText("Playing on")
+            PanelText("Connected to")
             PanelTitle(state.receiver.name)
         }
         return
@@ -154,7 +159,77 @@ private fun ReceiverPanel(state: SendState) {
         unreadable?.let { Text(it, color = Alert, fontSize = 16.sp, lineHeight = 22.sp) }
         if (typing) TypedCode(state.busy == null) { Sender.pair(context, it) }
         else ActionButton("Type the code instead", { typing = true }, Modifier.fillMaxWidth())
+        ChromecastList(state.busy == null)
     }
+}
+
+@Composable
+private fun ChromecastList(enabled: Boolean) {
+    val context = LocalContext.current
+    val devices by remember { Chromecast.devices(context.applicationContext) }.collectAsStateWithLifecycle(emptyList())
+    if (devices.isEmpty()) return
+    PanelTitle("Or use Chromecast")
+    PanelText("These TVs can play videos without LocalCast. They can't receive files.")
+    devices.forEach { route ->
+        ActionButton(
+            route.name, { Sender.connectChromecast(context, route) },
+            Modifier.fillMaxWidth(), enabled = enabled, icon = R.drawable.ic_screen,
+        )
+    }
+}
+
+@Composable
+private fun FilesPanel(state: SendState) {
+    // Chromecast can only play videos.
+    if (state.receiver?.takesFiles == false && state.files.isEmpty()) return
+    val context = LocalContext.current
+    val choose = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        Sender.pickFiles(context, it)
+    }
+    PanelBox {
+        PanelTitle("Send files")
+        if (state.files.isEmpty()) PanelText("Photos, documents, music, anything. The other device keeps a copy.")
+        else if (state.receiver == null && state.sendingFiles) PanelText("Ready. They will be sent as soon as you connect.")
+        state.files.takeLast(30).forEach { FileRow(it, state.receiver != null) }
+        if (state.files.size > 30) PanelText("and ${state.files.size - 30} more")
+        ActionButton(
+            if (state.files.isEmpty()) "Choose files" else "Choose more files", { choose.launch(arrayOf("*/*")) },
+            Modifier.fillMaxWidth(), icon = R.drawable.ic_file, enabled = state.busy == null,
+        )
+        if (state.files.any { it.transfer?.active == true }) {
+            ActionButton("Cancel sending", { Sender.cancelFiles() }, Modifier.fillMaxWidth())
+        } else if (state.files.isNotEmpty()) {
+            ActionButton("Clear list", { Sender.clearFiles() }, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun FileRow(sent: SentFile, connected: Boolean) {
+    val context = LocalContext.current
+    val transfer = sent.transfer
+    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(sent.file.title, color = Ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            when (transfer?.state) {
+                null -> Text(size(sent.file.size), color = Muted, fontSize = 15.sp)
+                TransferState.WAITING -> Text("Waiting", color = Muted, fontSize = 15.sp)
+                TransferState.SAVING -> LinearProgressIndicator({ transfer.percent / 100f }, Modifier.fillMaxWidth())
+                TransferState.SAVED -> Text("Sent", color = Lamp, fontSize = 15.sp)
+                TransferState.FAILED -> Text(transfer.note, color = Alert, fontSize = 15.sp)
+            }
+        }
+        if (transfer?.state == TransferState.FAILED && connected) {
+            ActionButton("Send again", { Sender.sendAgain(context, sent.id) })
+        }
+    }
+}
+
+private fun size(bytes: Long): String = when {
+    bytes < 0 -> "Size unknown"
+    bytes < 1_000_000 -> "${(bytes + 999) / 1000} KB"
+    bytes < 1_000_000_000 -> "%.1f MB".format(bytes / 1e6)
+    else -> "%.2f GB".format(bytes / 1e9)
 }
 
 @Composable
@@ -191,7 +266,7 @@ private fun VideoPanel(state: SendState) {
     val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     val picked: (android.net.Uri?) -> Unit = { uri ->
         if (uri != null) {
-            Sender.pick(context, uri)
+            Sender.pickVideo(context, uri)
             if (Build.VERSION.SDK_INT >= 33 &&
                 context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -206,12 +281,15 @@ private fun VideoPanel(state: SendState) {
             when {
                 state.casting -> "Play something else"
                 video != null -> video.title
-                else -> "Which video?"
+                else -> "Play a video"
             },
         )
         if (video != null && !state.casting) {
             if (state.receiver == null) PanelText("Ready. It will start as soon as you connect.")
             else ActionButton("Play on ${state.receiver.name}", { Sender.cast(context) }, Modifier.fillMaxWidth(), filled = true, enabled = state.busy == null)
+        }
+        if (video != null && !state.casting && state.receiver?.takesFiles != false) {
+            ActionButton("Send as a file instead", { Sender.sendVideoAsFile(context) }, Modifier.fillMaxWidth(), enabled = state.busy == null)
         }
         ActionButton(
             "Choose from gallery",
@@ -239,7 +317,7 @@ private fun NowCasting(state: SendState) {
                 PlayState.PLAYING -> "Playing on $receiver"
                 PlayState.PAUSED -> "Paused on $receiver"
                 PlayState.ENDED -> "Finished on $receiver"
-                PlayState.IDLE -> if (status.saving) "$receiver is still saving a copy" else "Closing…"
+                PlayState.IDLE -> if (state.savingVideo) "$receiver is still saving a copy" else "Closing…"
                 PlayState.ERROR -> "Can't play on $receiver"
             },
             color = Lamp, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
@@ -249,7 +327,7 @@ private fun NowCasting(state: SendState) {
             fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
         if (status.state == PlayState.IDLE) {
-            if (status.saving) PanelText("Keep this phone on the Wi-Fi until it's done.")
+            if (state.savingVideo) PanelText("Keep this phone on the Wi-Fi until it's done.")
             return@PanelBox
         }
         if (status.error.isNotEmpty()) Text(status.error, color = Alert, fontSize = 16.sp, lineHeight = 22.sp)

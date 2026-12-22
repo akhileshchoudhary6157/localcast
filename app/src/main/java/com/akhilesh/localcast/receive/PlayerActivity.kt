@@ -2,8 +2,6 @@ package com.akhilesh.localcast.receive
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.View
@@ -31,9 +29,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.akhilesh.localcast.R
 import com.akhilesh.localcast.core.Command
-import com.akhilesh.localcast.core.IncomingCast
+import com.akhilesh.localcast.core.Incoming
 import com.akhilesh.localcast.core.PlayState
 import com.akhilesh.localcast.core.PlaybackStatus
+import com.akhilesh.localcast.core.TransferState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
@@ -44,7 +43,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
     private lateinit var playerView: PlayerView
     private lateinit var message: TextView
-    private var current: IncomingCast? = null
+    private var current: Incoming? = null
     private var firstStart = true
 
     private val askStorage = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -102,20 +101,19 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         lifecycleScope.launch {
-            combine(Receiver.cast, SaveService.state) { cast, save -> cast to save }.collect { (cast, save) ->
-                val mine = save?.url == cast?.url
+            combine(Receiver.cast, Saves.items) { cast, items -> items.find { it.source.url == cast?.url } }.collect { save ->
                 saveButton.text = when {
-                    save is SaveState.Saving && mine -> "Saving ${save.percent?.let { "$it%" } ?: "…"}"
-                    save is SaveState.Saving -> "Saving another video…"
-                    save is SaveState.Saved && mine -> "Saved to this device"
-                    save is SaveState.Failed && mine -> "Not saved. Try again"
-                    else -> "Save to this device"
+                    save == null -> "Save to this device"
+                    save.state == TransferState.WAITING -> "Waiting to save…"
+                    save.state == TransferState.SAVING -> "Saving ${save.percent}%"
+                    save.state == TransferState.SAVED -> "Saved to this device"
+                    else -> "Not saved. Try again"
                 }
             }
         }
     }
 
-    private fun play(cast: IncomingCast) {
+    private fun play(cast: Incoming) {
         current = cast
         message.isVisible = false
         findViewById<TextView>(R.id.title).text = cast.title
@@ -174,14 +172,11 @@ class PlayerActivity : ComponentActivity() {
 
     private fun save() {
         val cast = current ?: return
-        val saved = SaveService.state.value
-        if (saved is SaveState.Saved && saved.url == cast.url) return
-        val permission = Manifest.permission.WRITE_EXTERNAL_STORAGE
-        if (Build.VERSION.SDK_INT < 29 && checkSelfPermission(permission) != PackageManager.PERMISSION_GRANTED) {
-            askStorage.launch(permission)
+        if (!Receiver.canSave(this)) {
+            askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             return
         }
-        SaveService.save(this, cast.url, cast.title, cast.mime)
+        Saves.add(this, cast)
     }
 
     @SuppressLint("RestrictedApi") // Lint mistakes this ordinary Activity method for a library one.

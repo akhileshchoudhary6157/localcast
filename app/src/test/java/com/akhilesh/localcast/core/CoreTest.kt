@@ -19,10 +19,10 @@ import kotlin.random.Random
 class CoreTest {
     private val bytes = Random(1).nextBytes(3_000_000)
 
-    private inner class FakeFile(var failOnceAt: Int = -1) : MediaFile {
+    private inner class FakeFile(var failOnceAt: Int = -1, sizeKnown: Boolean = true) : MediaFile {
         override val title = "Trip & fun = यात्रा.mp4"
         override val mime = "video/mp4"
-        override val size = bytes.size.toLong()
+        override val size = if (sizeKnown) bytes.size.toLong() else -1
         override fun open(offset: Long): InputStream {
             val inner = ByteArrayInputStream(bytes).apply { skip(offset) }
             val limit = failOnceAt.also { failOnceAt = -1 }
@@ -38,15 +38,22 @@ class CoreTest {
         }
     }
 
-    private val casts = mutableListOf<IncomingCast>()
+    private val casts = mutableListOf<Incoming>()
     private val commands = mutableListOf<Command>()
     private var ready = true
+    private val files = mutableListOf<Incoming>()
+    private val cancelled = mutableListOf<String>()
+    private var refusal: String? = null
+    private var transfers = emptyMap<String, Transfer>()
     private var current = PlaybackStatus()
     private val receiver = ReceiverServer("Living room TV", object : ReceiverServer.Listener {
         override fun onPaired(senderName: String, newCode: String) = Unit
-        override fun onCast(cast: IncomingCast) = ready.also { if (it) casts += cast }
+        override fun onCast(cast: Incoming) = ready.also { if (it) casts += cast }
         override fun onCommand(command: Command) { commands += command }
+        override fun onFile(file: Incoming) = refusal.also { if (it == null) files += file }
+        override fun onCancelFiles(urlPrefix: String) { cancelled += urlPrefix }
         override fun status() = current
+        override fun transfers() = transfers
     })
     private val media = MediaServer()
 
@@ -99,7 +106,7 @@ class CoreTest {
         client.send(Command.Seek(4200))
         assertEquals(listOf(Command.Pause, Command.Seek(4200)), commands)
 
-        current = PlaybackStatus(PlayState.PLAYING, 1500, 60_000, saving = true, error = "a=b&c")
+        current = PlaybackStatus(PlayState.PLAYING, 1500, 60_000, error = "a=b&c")
         assertEquals(current, client.status())
 
         ready = false
@@ -145,5 +152,35 @@ class CoreTest {
             Socket("127.0.0.1", info.port).use { it.getOutputStream().write(text.toByteArray()) }
         }
         ReceiverClient.pair(info, "still works")
+    }
+
+    @Test fun sendFiles() {
+        val client = ReceiverClient.pair(pairInfo(), "My phone")
+        val file = FakeFile()
+        val port = media.start()
+        val path = media.add(file)
+        client.sendFile(port, path, file)
+        val got = files.single()
+        assertEquals(file.title, got.title)
+        assertTrue(casts.isEmpty())
+
+        val half = Transfer(TransferState.SAVING, 50, "a|b&c=d")
+        transfers = mapOf(got.url to half, "http://10.9.9.9:80/v/OTHER" to half)
+        assertEquals("only this sender's own files", mapOf(path to half), client.status().transfers)
+
+        client.cancelFiles()
+        assertTrue(got.url.startsWith(cancelled.single()))
+
+        refusal = "No space"
+        try { client.sendFile(port, path, file); fail() } catch (e: RefusedException) { assertEquals("No space", e.message) }
+    }
+
+    @Test fun unknownSizeIsCompleteOrFails() {
+        val port = media.start()
+        val out = ByteArrayOutputStream()
+        Resumable.download("http://127.0.0.1:$port${media.add(FakeFile(sizeKnown = false))}", out, retryDelayMs = 1)
+        assertArrayEquals(bytes, out.toByteArray())
+        val broken = "http://127.0.0.1:$port${media.add(FakeFile(failOnceAt = 1_200_000, sizeKnown = false))}"
+        try { Resumable.download(broken, ByteArrayOutputStream(), retryDelayMs = 1); fail() } catch (_: IOException) {}
     }
 }

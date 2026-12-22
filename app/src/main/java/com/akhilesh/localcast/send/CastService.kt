@@ -12,9 +12,8 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.akhilesh.localcast.Notifications
 import com.akhilesh.localcast.R
-import com.akhilesh.localcast.core.Command
 
-/** Keeps the phone sharing the video while its screen is off or another app is open. */
+/** Keeps the phone sharing while its screen is off or another app is open. */
 class CastService : Service() {
     private var cpu: PowerManager.WakeLock? = null
     private var wifi: WifiManager.WifiLock? = null
@@ -23,17 +22,17 @@ class CastService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_STOP_CAST -> Sender.send(this, Command.Stop)
+            ACTION_STOP_ALL -> Sender.stopAll(this)
             ACTION_FINISH -> stopSelf()
             else -> {
                 val stop = PendingIntent.getService(
                     this, 1,
-                    Intent(this, CastService::class.java).setAction(ACTION_STOP_CAST),
+                    Intent(this, CastService::class.java).setAction(ACTION_STOP_ALL),
                     PendingIntent.FLAG_IMMUTABLE,
                 )
                 val notification = Notifications.builder(
                     this, R.drawable.ic_send,
-                    "Casting to ${intent?.getStringExtra(EXTRA_RECEIVER)}",
+                    "Connected to ${intent?.getStringExtra(EXTRA_RECEIVER)}",
                     intent?.getStringExtra(EXTRA_TITLE).orEmpty(),
                 ).setOngoing(true).addAction(R.drawable.ic_stop, "Stop", stop).build()
                 ServiceCompat.startForeground(
@@ -62,7 +61,7 @@ class CastService : Service() {
     }
 
     companion object {
-        private const val ACTION_STOP_CAST = "stop_cast"
+        private const val ACTION_STOP_ALL = "stop_all"
         private const val ACTION_FINISH = "finish"
         private const val EXTRA_TITLE = "title"
         private const val EXTRA_RECEIVER = "receiver"

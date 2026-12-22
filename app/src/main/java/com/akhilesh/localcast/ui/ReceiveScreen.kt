@@ -1,7 +1,13 @@
 package com.akhilesh.localcast.ui
 
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +40,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
 import androidx.compose.ui.unit.sp
@@ -43,10 +50,11 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import com.akhilesh.localcast.core.PairInfo
+import com.akhilesh.localcast.core.TransferState
 import com.akhilesh.localcast.receive.PlayerActivity
 import com.akhilesh.localcast.receive.Receiver
-import com.akhilesh.localcast.receive.SaveService
-import com.akhilesh.localcast.receive.SaveState
+import com.akhilesh.localcast.receive.SaveItem
+import com.akhilesh.localcast.receive.Saves
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.journeyapps.barcodescanner.BarcodeEncoder
@@ -58,7 +66,11 @@ fun ReceiveScreen(onBack: () -> Unit) {
     val view = LocalView.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val state by Receiver.state.collectAsStateWithLifecycle()
-    val save by SaveService.state.collectAsStateWithLifecycle()
+    val saves by Saves.items.collectAsStateWithLifecycle()
+    val askStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(state.senderName) {
+        if (state.senderName != null && !Receiver.canSave(context)) askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+    }
 
     DisposableEffect(Unit) {
         view.keepScreenOn = true
@@ -102,7 +114,7 @@ fun ReceiveScreen(onBack: () -> Unit) {
                     Column(
                         Modifier.widthIn(max = 420.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(20.dp),
-                    ) { Details(pairing, state.senderName, save) }
+                    ) { Details(pairing, state.senderName, saves) }
                 }
             } else {
                 Column(
@@ -111,7 +123,7 @@ fun ReceiveScreen(onBack: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     if (pairing != null) QrCode(pairing, Modifier.size(qrSize))
-                    Details(pairing, state.senderName, save)
+                    Details(pairing, state.senderName, saves)
                 }
             }
         }
@@ -119,7 +131,8 @@ fun ReceiveScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun Details(pairing: PairInfo?, sender: String?, save: SaveState?) {
+private fun Details(pairing: PairInfo?, sender: String?, saves: List<SaveItem>) {
+    if (saves.isNotEmpty()) Received(saves)
     if (pairing == null) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Connect to Wi-Fi", color = Ink, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -133,11 +146,11 @@ private fun Details(pairing: PairInfo?, sender: String?, save: SaveState?) {
     if (sender != null) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("$sender is connected", color = Lamp, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
-            Text("Pick a video on that phone and it will play here.", color = Ink, fontSize = 17.sp, lineHeight = 24.sp)
+            Text("Pick a video there to play it here, or send files to keep on this device.", color = Ink, fontSize = 17.sp, lineHeight = 24.sp)
         }
     } else {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Scan to play here", color = Ink, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
+            Text("Scan to connect", color = Ink, fontSize = 24.sp, lineHeight = 30.sp, fontWeight = FontWeight.Bold)
             Text(
                 "On the other phone, open LocalCast, tap Send, then Scan code. Both devices need the same Wi-Fi.",
                 color = Muted, fontSize = 17.sp, lineHeight = 24.sp,
@@ -150,25 +163,51 @@ private fun Details(pairing: PairInfo?, sender: String?, save: SaveState?) {
         Text("Address  ${pairing.hosts.first()}$port", color = Ink, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
         Text("Code     ${pairing.code.chunked(4).joinToString("-")}", color = Ink, fontSize = 18.sp, fontFamily = FontFamily.Monospace)
     }
-    if (save != null) SaveCard(save)
 }
 
 @Composable
-private fun SaveCard(save: SaveState) {
+private fun Received(saves: List<SaveItem>) {
+    val context = LocalContext.current
     Column(
-        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(16.dp)).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(22.dp)).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        when (save) {
-            is SaveState.Saving -> {
-                Text("Saving ${save.title}", color = Ink, fontSize = 16.sp)
-                val percent = save.percent
-                if (percent == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else LinearProgressIndicator(progress = { percent / 100f }, modifier = Modifier.fillMaxWidth())
+        Text("Received", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        // What is happening now, then the newest. Older ones are in the folders.
+        val shown = saves.filter { it.active }.take(4) + saves.filterNot { it.active }.takeLast(6).reversed()
+        shown.forEach { item ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(item.source.title, color = Ink, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    when (item.state) {
+                        TransferState.WAITING -> Text("Waiting", color = Muted, fontSize = 15.sp)
+                        TransferState.SAVING ->
+                            if (item.source.size > 0) LinearProgressIndicator({ item.percent / 100f }, Modifier.fillMaxWidth())
+                            else LinearProgressIndicator(Modifier.fillMaxWidth())
+                        TransferState.SAVED -> Text("In ${item.folder}", color = Muted, fontSize = 15.sp)
+                        TransferState.FAILED -> Text(item.note, color = Alert, fontSize = 15.sp)
+                    }
+                }
+                // Android doesn't let an app like this one start installing other apps.
+                if (item.uri != null && item.source.mime != "application/vnd.android.package-archive") {
+                    ActionButton("Open", { open(context, item) })
+                }
             }
-            is SaveState.Saved -> Text("Saved ${save.title} in Movies/LocalCast", color = Ink, fontSize = 16.sp)
-            is SaveState.Failed -> Text("Couldn't save ${save.title}. ${save.reason}", color = Alert, fontSize = 16.sp)
         }
+        val waiting = saves.count { it.active } - 4
+        if (waiting > 0) Text("$waiting more waiting", color = Muted, fontSize = 15.sp)
+        if (saves.any { it.active }) ActionButton("Cancel saving", { Saves.cancel() }, Modifier.fillMaxWidth())
+        else ActionButton("Clear list", { Saves.clearFinished() }, Modifier.fillMaxWidth())
+    }
+}
+
+private fun open(context: Context, item: SaveItem) {
+    val intent = Intent(Intent.ACTION_VIEW).setDataAndType(item.uri, item.source.mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(intent)
+    } catch (e: ActivityNotFoundException) {
+        Toast.makeText(context, "No app on this device opens this file. It's in ${item.folder}.", Toast.LENGTH_LONG).show()
     }
 }
 
