@@ -132,8 +132,8 @@ class CastTest {
     fun castControlAndSave() {
         val (video, size) = addTestVideo()
         val launch = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
-            .addCategory(if (isTv) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        context.startActivity(launch)
+            .addCategory(if (isTv) Intent.CATEGORY_LEANBACK_LAUNCHER else Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(Intent(launch).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK))
         if (!isTv) {
             waitFor("home") { nodes().any { label(it) == "Receive" } }
             screenshot("1_home")
