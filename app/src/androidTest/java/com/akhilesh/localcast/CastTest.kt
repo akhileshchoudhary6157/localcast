@@ -1,0 +1,126 @@
+package com.akhilesh.localcast
+
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.MediaStore
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.akhilesh.localcast.core.Command
+import com.akhilesh.localcast.core.PairInfo
+import com.akhilesh.localcast.core.PlayState
+import com.akhilesh.localcast.receive.Receiver
+import com.akhilesh.localcast.receive.SaveService
+import com.akhilesh.localcast.receive.SaveState
+import com.akhilesh.localcast.send.Sender
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** One device plays both parts: it casts a video to itself over the real servers and player. */
+@RunWith(AndroidJUnit4::class)
+class CastTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val context = instrumentation.targetContext
+    private val device = instrumentation.uiAutomation
+
+    private fun shell(command: String): String =
+        ParcelFileDescriptor.AutoCloseInputStream(device.executeShellCommand(command)).use { String(it.readBytes()) }
+
+    private fun screenshot(name: String) {
+        Thread.sleep(1200)
+        shell("screencap -p /sdcard/Download/lc_$name.png")
+    }
+
+    private fun waitFor(what: String, seconds: Int = 30, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + seconds * 1000
+        while (System.currentTimeMillis() < end) {
+            if (condition()) return
+            Thread.sleep(100)
+        }
+        screenshot("failed")
+        fail("Timed out waiting for: $what. Sender=${Sender.state.value} Receiver=${Receiver.playback} Save=${SaveService.state.value}")
+    }
+
+    private fun tap(text: String) {
+        waitFor("button '$text'") {
+            val node = device.rootInActiveWindow?.findAccessibilityNodeInfosByText(text)?.firstOrNull { it.text?.toString() == text }
+            var target = node
+            while (target != null && !target.isClickable) target = target.parent
+            target?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) == true
+        }
+    }
+
+    private fun onMain(block: () -> Unit) = instrumentation.runOnMainSync(block)
+
+    private fun addTestVideo(): Pair<Uri, Long> {
+        val resolver = context.contentResolver
+        val uri = resolver.insert(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, "Beach trip ${System.currentTimeMillis()}.mp4")
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            },
+        )!!
+        val size = instrumentation.context.assets.open("test.mp4").use { input ->
+            resolver.openOutputStream(uri)!!.use { input.copyTo(it) }
+        }
+        return uri to size
+    }
+
+    @Test
+    fun castControlAndSave() {
+        val (video, size) = addTestVideo()
+        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        waitFor("home") { device.rootInActiveWindow?.findAccessibilityNodeInfosByText("Receive")?.isNotEmpty() == true }
+        screenshot("1_home")
+        tap("Send")
+        screenshot("2_send")
+        shell("input keyevent KEYCODE_BACK")
+        tap("Receive")
+        waitFor("QR code") { Receiver.state.value.pairing != null }
+        screenshot("3_receive")
+
+        val info = PairInfo.fromQrText(Receiver.state.value.pairing!!.toQrText())!!
+        onMain { Sender.pair(context, info) }
+        waitFor("pairing") { Sender.state.value.receiver != null }
+        screenshot("4_paired")
+        onMain { Sender.pick(context, video) }
+        waitFor("playback", 60) { Sender.state.value.status.let { it.state == PlayState.PLAYING && it.positionMs > 1500 } }
+        assertEquals(40_000.0, Sender.state.value.status.durationMs.toDouble(), 500.0)
+        assertTrue("sharing notification", shell("dumpsys activity services com.akhilesh.localcast").contains("CastService"))
+        screenshot("5_player")
+
+        onMain { Sender.send(context, Command.Seek(25_000)) }
+        waitFor("seek") { Receiver.playback.let { it.state == PlayState.PLAYING && it.positionMs in 25_000..32_000 } }
+        onMain { Sender.send(context, Command.Pause) }
+        waitFor("pause") { Receiver.playback.state == PlayState.PAUSED }
+
+        shell("input tap 500 500")
+        tap("Save to this device")
+        waitFor("save") { SaveService.state.value is SaveState.Saved || SaveService.state.value is SaveState.Failed }
+        assertTrue("${SaveService.state.value}", SaveService.state.value is SaveState.Saved)
+        context.contentResolver.query(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Video.Media.SIZE),
+            "${MediaStore.Video.Media.RELATIVE_PATH} = ? AND ${MediaStore.Video.Media.IS_PENDING} = 0",
+            arrayOf("Movies/LocalCast/"), null,
+        )!!.use {
+            assertTrue("saved file is in the gallery", it.moveToFirst())
+            assertEquals(size, it.getLong(0))
+        }
+        screenshot("6_saved")
+
+        // The sender's controls, seen on their own screen while the cast is on.
+        context.startActivity(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        waitFor("status") { Sender.state.value.casting }
+
+        onMain { Sender.send(context, Command.Stop) }
+        waitFor("everything stopped") { !Sender.state.value.casting && Receiver.cast.value == null }
+        Thread.sleep(1500)
+        assertTrue("service gone", !shell("dumpsys activity services com.akhilesh.localcast").contains("CastService"))
+        screenshot("7_after_stop")
+    }
+}

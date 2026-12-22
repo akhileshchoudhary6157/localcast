@@ -1,0 +1,11 @@
+<resources>
+    <color name="night">#12161C</color>
+    <color name="lamp">#FFC24B</color>
+    <style name="Theme.LocalCast" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/night</item>
+        <item name="android:colorAccent">@color/lamp</item>
+    </style>
+    <style name="Theme.LocalCast.Player">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>
